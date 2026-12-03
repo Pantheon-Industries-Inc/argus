@@ -277,7 +277,8 @@ def test_dictionary_rate_limits_and_unsent_requests_are_unpaid(tmp_path, monkeyp
     record = dd.prepare_upload(job, [ep], 'sk-or-first', harness.call_model_once,
                                api_keys=['sk-or-first', 'sk-or-next'])
     assert record['status'] == 'failed' and record['entries'] == {}
-    assert calls == ['sk-or-first'] * harness.UNPAID_ATTEMPTS + ['sk-or-next'] * harness.UNPAID_ATTEMPTS
+    n = harness.RATE_LIMIT_ATTEMPTS if rejection == 'http429' else harness.UNPAID_ATTEMPTS
+    assert calls == ['sk-or-first'] * n + ['sk-or-next'] * n
     assert [a['state'] for a in record['dispatch_attempts']] == ['rejected unpaid', 'rejected unpaid']
     assert dictionary_stage.dictionary_spend(job) == {'cost_usd': 0., 'reserved_usd': 0., 'complete': True}
 

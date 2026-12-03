@@ -131,7 +131,7 @@ def test_flex_backs_off_for_about_four_minutes_and_a_standard_request_does_not(m
     tier.configure(None, False)
     with pytest.raises(harness.DispatchError):
         harness.call_model_once(TEXT, SOL, 'high', 'sk-or-test', 10, 5)
-    assert len(sent) == harness.UNPAID_ATTEMPTS
+    assert len(sent) == harness.RATE_LIMIT_ATTEMPTS     # a standard-tier rate limit waits on its own budget
 
 
 def test_with_the_fallback_a_lasting_rejection_is_sent_once_at_standard_and_counted(monkeypatch):
