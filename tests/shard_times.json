@@ -178,6 +178,7 @@
  "tests/test_regional_analysis.py": 0.1,
  "tests/test_rejected_camera_clocks.py": 5.5,
  "tests/test_release_execution_contracts.py": 9.3,
+ "tests/test_remote_video.py": 1.0,
  "tests/test_request_attestation.py": 5.9,
  "tests/test_request_body_identity.py": 0.1,
  "tests/test_request_hygiene.py": 2.0,
