@@ -35,7 +35,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from label.harness import execution_lock, get_keys, is_openrouter_key, resolve_unanswered_charges
+from label.harness import CREDIT_EXHAUSTED_EXIT, execution_lock, get_keys, is_openrouter_key, resolve_unanswered_charges
 from label.atomic import write_atomic
 from label import inflight
 from label.checkout import commit
@@ -135,6 +135,10 @@ def finish(run: Path, info: dict, cmd: list, slice_dir: Path, mode: str) -> int:
     finalize(run, info, slice_dir, rc)
     print(json.dumps({k: info[k] for k in ("run_id", "status", "cost_usd", "episodes_done", "episodes_failed",
                                            "footage_hours", "usd_per_hour")} | {"run": str(run)}))
+    if rc == CREDIT_EXHAUSTED_EXIT:
+        # the harness's own line is in log.txt; the caller relaunches on this exit code, as after a store outage
+        print(f'CREDIT_EXHAUSTED: every key is out of credit or at its budget cap; {run} stopped sending, a relaunch '
+              'resumes it', file=sys.stderr, flush=True)
     return rc
 
 

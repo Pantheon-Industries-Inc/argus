@@ -48,7 +48,9 @@ def test_paid_client_retries_only_provably_unpaid_failures(monkeypatch, key, err
     with pytest.raises(harness.DispatchError) as raised:
         harness.call_model_once([{"type": "text", "text": "field descriptors"}], "openai/gpt-6-sol", "low",
                                 key, max_tokens=400, timeout=5)
-    assert len(attempts) == harness.UNPAID_ATTEMPTS and len(slept) == harness.UNPAID_ATTEMPTS - 1
+    # an OpenRouter rate limit has its own, longer budget; OpenAI's 429 keeps the unpaid backoff
+    n = harness.RATE_LIMIT_ATTEMPTS if (error, key) == ("http429", "sk-or-test") else harness.UNPAID_ATTEMPTS
+    assert len(attempts) == n and len(slept) == n - 1
     assert raised.value.verified_unpaid is True
 
 

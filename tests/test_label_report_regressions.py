@@ -60,6 +60,7 @@ def test_ambiguous_http_failure_does_not_prove_unpaid(monkeypatch, status):
     def rejected(req, timeout):
         raise urllib.error.HTTPError(req.full_url, status, 'unknown', {}, io.BytesIO(b'{}'))
     monkeypatch.setattr(harness.urllib.request, 'urlopen', rejected)
+    monkeypatch.setattr(harness.time, 'sleep', lambda seconds: None)
     with pytest.raises(RuntimeError) as caught:
         harness.call_model_once([], 'openai/gpt-6-astra', 'medium', 'sk-or-test', 10, 1)
     assert not isinstance(caught.value, harness.KeyExhausted)

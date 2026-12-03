@@ -63,7 +63,7 @@ def test_dictionary_openrouter_error_status_is_unpaid(tmp_path, monkeypatch, sta
     assert result['status'] == 'failed' and result['cost_usd'] == 0
     assert [a['state'] for a in result['dispatch_attempts']] == ['rejected unpaid', 'rejected unpaid']
     # a spent quota is not retried on the same key; a busy provider is
-    tries = 1 if body else harness.UNPAID_ATTEMPTS
+    tries = 1 if body else harness.RATE_LIMIT_ATTEMPTS if status == 429 else harness.UNPAID_ATTEMPTS
     assert sent == ['Bearer sk-or-first'] * tries + ['Bearer sk-or-second'] * tries
 
 
@@ -256,10 +256,11 @@ def test_final_http_error_status_is_unpaid_and_resumes(tmp_path, monkeypatch, pr
     receipt = json.loads((out / ('noreply_' + ep.name + '.json')).read_text())
     assert receipt['final_dispatch_outcome'] == 'not dispatched' and receipt['final_reserved_usd'] == 0
     assert receipt['final_rejection']['http_status'] == status
-    assert sent.count('final') == harness.UNPAID_ATTEMPTS
+    tries = harness.RATE_LIMIT_ATTEMPTS if status == 429 else harness.UNPAID_ATTEMPTS
+    assert sent.count('final') == tries
     fail[0] = False
     assert harness.run_batch([ep], out, **args) == 0
-    assert sent.count('final') == harness.UNPAID_ATTEMPTS + 1
+    assert sent.count('final') == tries + 1
 
 
 @pytest.mark.parametrize('outcome', ['timeout', 504])

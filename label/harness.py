@@ -29,8 +29,9 @@ noreply_<episode>.json saying why, so the board shows it too.
 
 Keys: OPENROUTER_API_KEYS, a comma-separated list, or when it holds none OPENAI_API_KEY, which sends every call
 straight to OpenAI and so only runs OpenAI models; keys are used round robin, and a key that runs out of
-credit is retired for the rest of the batch. RDA_DECODE_CONCURRENCY (default 12) bounds the frame decodes
-running at once across the batch. A dry run builds every request exactly as it would be sent (frames decoded,
+credit or reaches its budget cap is retired for the rest of the batch. When every key is retired that way the
+batch sends nothing more and exits 75 with a CREDIT_EXHAUSTED line, so its caller retries later.
+RDA_DECODE_CONCURRENCY (default 12) bounds the frame decodes running at once across the batch. A dry run builds every request exactly as it would be sent (frames decoded,
 grids composed, prompt assembled, caps checked) and writes it with a token estimate, without calling the model.
 """
 from __future__ import annotations
@@ -44,6 +45,7 @@ import io
 import json
 import math
 import os
+import random
 import re
 import sys
 import threading
@@ -64,7 +66,7 @@ from label import episode as me, policy, tier
 from label.atomic import write_atomic
 # the idle rule (an idle stretch is a low data issue unless it is other activity), applied in parse_response
 from label.idle import idle_category, idle_issues_low, other_activity, OTHER_ACTIVITY  # noqa: F401
-from label.errors import DispatchError, KeyExhausted, SpendCap, Truncated
+from label.errors import BUDGET_CAP_SOURCES, CreditExhausted, DispatchError, KeyExhausted, SpendCap, Truncated
 from label.route import route_width
 from label import inflight
 
@@ -104,6 +106,23 @@ def is_key_exhausted(code: int, body: str) -> bool:
     # 402 Payment Required (insufficient credits), or 401 on a revoked or disabled key
     return (code == 402 or ("insufficient_quota" in b) or ("insufficient credits" in b)
             or ("credit" in b and code in (402, 403)) or code == 401)
+
+
+def budget_cap_source(code: int, body: str) -> str | None:
+    """The limit_source of OpenRouter's 403 budget-cap refusal (BUDGET_CAP_SOURCES), or None. A 403 for flagged
+    input (moderation) names no such source, so it stays a refusal."""
+    if code != 403:
+        return None
+    try:
+        source = json.loads(body).get('error', {}).get('metadata', {}).get('limit_source')
+    except (ValueError, AttributeError):
+        return None
+    return source if source in BUDGET_CAP_SOURCES else None
+
+
+# A run whose every key is out of credit exits EX_TEMPFAIL, the outage code athena's CLI and dataset-pipeline's
+# label_batch already use, so the caller relaunches it later instead of counting its units as failed
+CREDIT_EXHAUSTED_EXIT = 75
 
 
 def is_openrouter_key(key: str) -> bool:
@@ -278,6 +297,34 @@ def refusal_in_reply(resp: dict) -> int | None:
     return code
 
 
+# OpenRouter's rate limit (HTTP 429, a 429 inside a 200 reply, or a zero-cost provider error saying it is rate limited)
+# waits RATE_LIMIT_WAIT_S, a uniform 30 to 60 s, or the stated Retry-After when longer, up to RATE_LIMIT_MAX_WAIT_S,
+# and has its own RATE_LIMIT_ATTEMPTS (7 waits, 3.5 to 7 min), so a busy provider is not sent again after 4, 8 and 16 s
+# and the other unpaid retries stay unspent. A rate limit generated nothing, so it stays verified unpaid. Flex capacity rejections and OpenAI keep
+# their own backoff, and OpenAI's insufficient_quota 429 still retires the key.
+RATE_LIMIT_WAIT_S = (30.0, 60.0)
+RATE_LIMIT_MAX_WAIT_S = 120.0
+RATE_LIMIT_ATTEMPTS = 8
+# OpenRouter's wording for a rate limit carried in a reply (https://openrouter.ai/docs/api-reference/errors), eg
+# "temporarily rate-limited upstream" (k10-0315): matched case-insensitively, nothing broader
+RATE_LIMITED_TEXT = re.compile(r'rate[- ]limit|too many requests', re.IGNORECASE)
+
+
+def rate_limited_text(text) -> bool:
+    return bool(text) and bool(RATE_LIMITED_TEXT.search(str(text)))
+
+
+def _rate_limit_wait(headers) -> float:
+    wait = random.uniform(*RATE_LIMIT_WAIT_S)
+    try:
+        stated = float((headers or {}).get('Retry-After'))
+        if math.isfinite(stated) and stated > wait:
+            return min(RATE_LIMIT_MAX_WAIT_S, stated)
+    except (TypeError, ValueError):
+        pass
+    return wait
+
+
 def _retry_after(headers, attempt: int) -> float:
     try:
         stated = float((headers or {}).get('Retry-After'))
@@ -419,6 +466,20 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                                           **(OPENROUTER_APP_HEADERS if url == OPENROUTER_URL else {})})
     flex = body.get('service_tier') == 'flex'
     unknown_left, unpaid_left = attempts, max(attempts, FLEX_UNPAID_ATTEMPTS if flex else UNPAID_ATTEMPTS)
+    rate_left = RATE_LIMIT_ATTEMPTS
+    paced = url == OPENROUTER_URL and not flex     # OpenRouter's rate limit gets the 30 to 60 s wait
+
+    def rate_limited(status, headers, text) -> bool:
+        """Wait out a rate limit (logged once per wait) and say whether to send again."""
+        nonlocal rate_left
+        rate_left -= 1
+        if rate_left <= 0:
+            return False
+        wait = _rate_limit_wait(headers)
+        print(f'rate limited ({status}): waiting {wait:.0f}s, then attempt {RATE_LIMIT_ATTEMPTS - rate_left + 1} of '
+              f'{RATE_LIMIT_ATTEMPTS}', file=sys.stderr, flush=True)
+        time.sleep(wait)
+        return True
     silence = silent_connection_limit(timeout)
     clean = True          # no earlier attempt of this call may have been billed
     tries = 0
@@ -461,6 +522,11 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                 last = f"provider error in the reply: {failure}"
                 if flex:
                     tier.note_rejection()
+                if paced and rate_limited_text(failure):
+                    if rate_limited('error in a 200 reply', getattr(r, 'headers', None), failure):
+                        continue
+                    raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=200,
+                                        verified_unpaid=clean, stage='rejected')
                 unpaid_left -= 1
                 if unpaid_left > 0:
                     time.sleep(min(30.0, 2.0 ** (tries - 1)))
@@ -476,6 +542,12 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
             last = (f"HTTP 200 carrying error {e.code}" if isinstance(e, ErrorInReply) else f"HTTP {e.code}") + f": {text[:300]}"
             if flex and e.code in TRANSIENT_STATUS:
                 tier.note_rejection()
+            cap = None if isinstance(e, ErrorInReply) or url != OPENROUTER_URL else budget_cap_source(e.code, text)
+            if cap:
+                # a budget cap refuses before any provider runs: on a first attempt it retires the key like a 402
+                if clean:
+                    raise KeyExhausted(last, http_status=e.code, first_attempt=True, rejection_code=cap) from e
+                raise DispatchError(last, http_status=e.code, verified_unpaid=clean, stage='rejected') from e
             if is_key_exhausted(e.code, text):
                 quota = None
                 try:
@@ -496,6 +568,11 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                     continue
                 raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=e.code,
                                     stage='unknown') from e
+            if paced and e.code == 429:
+                if rate_limited(e.code, e.headers, text):
+                    continue
+                raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=e.code,
+                                    verified_unpaid=clean, stage='rejected') from e
             if e.code in TRANSIENT_STATUS:
                 unpaid_left -= 1
                 if unpaid_left > 0:
@@ -2063,11 +2140,13 @@ def discover_episodes(root: Path) -> list[Path]:
 
 class KeyPool:
     """Keys round robin. A key that runs out of credit is retired for the rest of the batch and its episode is
-    retried on the next live key; when every key is retired the batch stops starting new episodes."""
+    retried on the next live key; when every key is retired the batch stops starting new episodes. When one of them ran
+    out of credit or reached its budget cap, take() raises CreditExhausted: an outage the caller waits out."""
 
     def __init__(self, keys: list[str]):
         self.keys = list(keys)
         self.dead: set[str] = set()
+        self.credit_out = 0
         self.i = 0
         self.lock = threading.Lock()
 
@@ -2075,15 +2154,19 @@ class KeyPool:
         with self.lock:
             live = [k for k in self.keys if k not in self.dead]
             if not live:
+                if self.credit_out:
+                    raise CreditExhausted(f'every key is retired, {self.credit_out} of {len(self.keys)} out of credit '
+                                          'or at its budget cap; nothing sent')
                 return None
             k = live[self.i % len(live)]
             self.i += 1
             return k
 
-    def retire(self, key: str, why: str) -> None:
+    def retire(self, key: str, why: str, *, credit: bool = False) -> None:
         with self.lock:
             if key not in self.dead:
                 self.dead.add(key)
+                self.credit_out += bool(credit)
                 print(f"KEY RETIRED ...{key[-4:]}: {why[:200]} ({len(self.keys) - len(self.dead)} live)",
                       file=sys.stderr, flush=True)
 
@@ -2382,7 +2465,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     if not todo:
         print(f'done=0 failed={len(saved_failures)} skipped={skipped} total_cost=$0.00 out_dir={out_dir}', flush=True)
         return 1 if saved_failures else 0
-    done, failed, cap_refused = 0, len(saved_failures), 0
+    done, failed, cap_refused, credit_out = 0, len(saved_failures), 0, 0
     total_cost = 0.0
     fails = []
     spent = {"usd": 0.0}
@@ -2460,7 +2543,10 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                 pending[ep] = 0.0
                 spend_lock.notify_all()
         while True:
-            key = pool.take() if not dry else "dry-run"
+            try:
+                key = pool.take() if not dry else "dry-run"
+            except CreditExhausted as e:
+                return ('credit', ep, str(e))
             if key is None:
                 return ("fail", ep, "all keys retired (out of credit)")
             try:
@@ -2486,7 +2572,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                     pending[ep] = max(0.0, pending.get(ep, 0.0) - reserved[0])
                     reserved[0] = 0.0
                     spend_lock.notify_all()
-                pool.retire(key, str(e))
+                pool.retire(key, str(e), credit=e.out_of_credit)
                 continue
             except DispatchError as e:
                 if not e.verified_unpaid:
@@ -2595,7 +2681,8 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
         futures += [ex.submit(work, ep) for ep in todo if ep not in warm]
         for f in as_completed(futures):
             status, ep, info = f.result()
-            no_reply(ep, None if status in ("ok", "invalid") else str(info), kind='spend_cap' if status == 'skip' else None)
+            no_reply(ep, None if status in ("ok", "invalid") else str(info),
+                     kind={'skip': 'spend_cap', 'credit': 'credit_exhausted'}.get(status))
             if status == "ok":
                 done += 1
                 total_cost += float(info or 0)
@@ -2612,6 +2699,8 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
                 print(f"SKIP {ep.name}: {info}", file=sys.stderr, flush=True)
+            elif status == 'credit':
+                credit_out += 1         # not sent: counted apart from failures, and a relaunch sends it
             else:
                 failed += 1
                 fails.append(f"FAIL {ep.name}: {info}")
@@ -2640,6 +2729,10 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
           f"total_cost=${total_cost:.2f} out_dir={out_dir} retired_keys={len(pool.dead)}", flush=True)
     if fails:
         print("failures:\n  " + "\n  ".join(fails), file=sys.stderr)
+    if credit_out:
+        print(f'CREDIT_EXHAUSTED: every key is out of credit or at its budget cap; {credit_out} unit(s) not sent, '
+              f'exit {CREDIT_EXHAUSTED_EXIT} so the caller retries later', file=sys.stderr, flush=True)
+        return CREDIT_EXHAUSTED_EXIT
     return 1 if failed or cap_refused else 0
 
 
