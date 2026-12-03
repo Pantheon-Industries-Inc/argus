@@ -409,13 +409,17 @@ const testAbort=new AbortController(),on=(e,k,f)=>e.addEventListener(k,f,{signal
                 result=send('Runtime.evaluate',{'expression':code,'returnByValue':True,'awaitPromise':True,'userGesture':True},sid,deadline=time.monotonic()+20)
                 assert 'exceptionDetails' not in result,result
                 return result.get('result',{}).get('value')
-            for _ in range(200):
-                if js("window._hp?.state.data && document.getElementById('hp-status').textContent==='' "):break
-                time.sleep(.02)
-            if delay_profile == "burst":
-                for _ in range(240):
-                    if js("_hpData.get(_activeFile).loaded.size>=6"):break
+            def wait_for(code, seconds=20):
+                deadline=time.monotonic()+seconds
+                while not js(code) and time.monotonic()<deadline:
                     time.sleep(.02)
+            # The header loads after the 20s clip's metadata, which a busy CI runner can take well over 4s to reach,
+            # so wait on a deadline and stop here if it never loads rather than read a missing episode below.
+            wait_for("!!window._hp?.state.data && document.getElementById('hp-status').textContent===''")
+            assert js("!!window._hp?.state.data"), js("JSON.stringify({hp:!!window._hp,ready:vid.readyState,"
+                                                      "status:document.getElementById('hp-status').textContent})")
+            if delay_profile == "burst":
+                wait_for("_hpData.get(_activeFile).loaded.size>=6")
                 assert js("_hpData.get(_activeFile).loaded.size>=6"), 'Paused playback needs a forward buffer beyond five chunks'
             js(f"document.querySelector('[data-mode={display_mode}]').click()")
             result=js("""(async()=>{const samples=[],pill=document.getElementById('hp-mode'),width=pill.getBoundingClientRect().width;
