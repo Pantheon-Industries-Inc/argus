@@ -34,8 +34,8 @@ class UnsupportedPacketOrder(RemuxSourceError):
 
 def check_packet_order(path, fmt: str) -> None:
     """Reject actual display reordering; a codec's B-frame capability alone does not establish it."""
-    import av
-    with av.open(str(path), format=fmt) as source:
+    from label import remote_video
+    with remote_video.open_av(path, format=fmt) as source:
         stream = source.streams.video[0]
         if not stream.codec_context.has_b_frames:
             return
@@ -55,9 +55,9 @@ def check_packet_order(path, fmt: str) -> None:
 
 def check_message_ownership(path, fmt: str, message_ends: list[int]) -> None:
     """Every parsed access unit must occupy exactly one original nonempty camera message."""
-    import av
     count, start = 0, 0
-    with av.open(str(path), format=fmt) as source:
+    from label import remote_video
+    with remote_video.open_av(path, format=fmt) as source:
         for packet in beating(source.demux(source.streams.video[0])):
             if not packet.size:
                 continue

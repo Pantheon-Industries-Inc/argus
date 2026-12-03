@@ -69,6 +69,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from label import remote_video
 from label.atomic import temporary_path, write_atomic
 from label.presented import presented, presented_pts
 from prepare import tools
@@ -185,8 +186,7 @@ def decode_lead_s(packed: str, seek_s: float) -> float:
     if seek_s <= 0:
         return 0.0
     try:
-        import av
-        with av.open(str(packed)) as source:
+        with remote_video.open_av(packed) as source:
             stream = source.streams.video[0]
             source.seek(int(seek_s / stream.time_base), stream=stream, backward=True, any_frame=False)
             packet = next(p for p in source.demux(stream) if p.pts is not None)
@@ -284,9 +284,8 @@ def cut_input(packed: str, base_s: float, skip: int, fps: float, source_pts) -> 
     timing = ((f"select=gte(n\\,{int(skip)})",) if skip else ()) + ("setpts=PTS-STARTPTS",)
     seek = ["-ss", f"{max(0.0, base_s - 0.5 / fps):.6f}"]
     if source_pts is not None and len(source_pts):
-        import av
         import math
-        with av.open(str(packed)) as source:
+        with remote_video.open_av(packed) as source:
             start = float(int(source_pts[0]) * source.streams.video[0].time_base)
             tb = source.streams.video[0].time_base
             dense = (len(source_pts) > 1 and min(int(b) - int(a) for a, b in zip(source_pts, source_pts[1:]))
@@ -325,7 +324,7 @@ def decode_one(packed: str, base_s: float, n_frames: int, out_mp4: Path,
     want = int(n_frames) - int(skip)
     seek, timing, dense, first = cut_input(packed, base_s, skip, fps, source_pts)
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-threads", str(threads), *seek,
-           "-i", packed, "-map", "0:v:0", "-frames:v", str(want), "-an", "-fps_mode", "passthrough",
+           *remote_video.ffmpeg_input(packed), "-map", "0:v:0", "-frames:v", str(want), "-an", "-fps_mode", "passthrough",
            "-vf", ",".join(timing), "-progress", str(tmp), "-f", "null", "-"]
     try:
         run_while_progressing(cmd, watch=[tmp], lead_s=cut_lead(packed, seek, dense, first, skip, fps) / MIN_DECODE_FPS,
@@ -368,7 +367,7 @@ def extract_one(packed: str, base_s: float, n_frames: int, out_mp4: Path,
     want = int(n_frames) - int(skip)
     seek, timing, dense, first = cut_input(packed, base_s, skip, fps, source_pts)
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-threads", str(threads), *seek,
-           "-i", packed, "-map", "0:v:0", "-frames:v", str(want), "-an", "-fps_mode", "passthrough",
+           *remote_video.ffmpeg_input(packed), "-map", "0:v:0", "-frames:v", str(want), "-an", "-fps_mode", "passthrough",
            *video_args(w, h, main, threads, resample, pre=timing),
            *(["-movie_timescale", str(DISPLAY_TICKS_PER_S)] if dense else []),
            *(["-output_ts_offset", f"{offset_s:.6f}"] if offset_s >= 0.5 / fps else []), str(tmp)]
@@ -594,7 +593,7 @@ def extract_depth(ep_dir: Path, cam: str, colour_mp4: Path, out_mp4: Path, threa
     tmp = temporary_path(out_mp4, '.mp4')
     black = np.zeros((h, w, 3), np.uint8)
     with depth_decoding():
-        src = av.open(str(entry["packed"]))
+        src = remote_video.open_av(entry["packed"])
     try:
         with av.open(str(colour_mp4)) as c:
             tag = c.metadata.get("comment")
@@ -688,7 +687,7 @@ def extract_depth_source(ep_dir: Path, view: str, out_mp4: Path, threads: int = 
     if pts is None or not len(pts):
         raise ValueError('Unpaired depth has no recorded packet addresses')
     with depth_decoding():
-        with av.open(str(entry['packed'])) as source:
+        with remote_video.open_av(entry['packed']) as source:
             stream = source.streams.video[0]
             width = int(entry.get('width') or stream.codec_context.width)
             height = int(entry.get('height') or stream.codec_context.height)
@@ -702,7 +701,7 @@ def extract_depth_source(ep_dir: Path, view: str, out_mp4: Path, threads: int = 
     temporary = temporary_path(out_mp4, '.mp4')
     lost = []
     try:
-        with av.open(str(entry['packed'])) as source, av.open(str(temporary), 'w', format='mp4',
+        with remote_video.open_av(entry['packed']) as source, av.open(str(temporary), 'w', format='mp4',
                                                            options={'movflags': '+faststart'}) as output:
             output.metadata['description'] = DEPTH_SOURCE_ENC_TAG
             incoming = source.streams.video[0]
@@ -1104,8 +1103,7 @@ def surviving_video_clock(ep_dir: Path, ctx: dict, src: dict, main: str) -> floa
         if len(following):
             end_intervals[view] = float(following[0] - own_times[-1])
         else:
-            import av
-            with av.open(str(source['packed'])) as container:
+            with remote_video.open_av(source['packed']) as container:
                 stream = container.streams.video[0]
                 end_intervals[view] = next((float(packet.duration * stream.time_base)
                     for packet in container.demux(stream) if packet.pts == int(owned[-1])

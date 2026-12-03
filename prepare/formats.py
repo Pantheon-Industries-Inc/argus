@@ -901,12 +901,15 @@ def open_video(path: Path):
     names the demuxer; when that fails, the container its first bytes name is tried (sniff_container), so a valid
     Matroska file named .mp4 is read rather than refused."""
     import av
+    from label import remote_video
     fmt = DEMUXER.get(Path(path).suffix.lower())
     if fmt is None:
         raise ValueError(f"{Path(path).name}: not a video type we accept")
     try:
-        return av.open(str(path), format=fmt)
+        return remote_video.open_av(path, format=fmt)
     except av.error.FFmpegError:
+        if remote_video.read(path):
+            raise                   # a stand-in's container is its URL's; nothing local to sniff
         own = sniff_container(path)
         if own is None or own == fmt:
             raise
@@ -12578,7 +12581,8 @@ def decoded_damage(path: Path) -> set[int]:
     from label.presented import presents
     order: list[tuple[int, bool]] = []          # (pts, key packet) of every picture the file presents, in decode order
     delivered: dict[int, bool] = {}             # pts -> whether the decoder marked the picture corrupt
-    with av.open(str(path)) as container:
+    from label import remote_video
+    with remote_video.open_av(path) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
         for packet in beating(container.demux(stream)):

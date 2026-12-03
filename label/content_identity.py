@@ -117,7 +117,12 @@ def identity(path, *, read_once=False) -> dict:
     """What is recorded about a file's content: its size and digest, plus its modification time, which only lets a
     record written before content identity be compared with it (same_recorded). read_once keeps each stat's digest for
     the rest of the process on every filesystem, for a reader that records one input file many times while nothing
-    writes it (an HDF5 file that holds many episodes)."""
+    writes it (an HDF5 file that holds many episodes). A remote stand-in (label/remote_video.py, ARGUS_REMOTE_VIDEO=on)
+    is the recording it names, whatever URL it holds now."""
+    from label import remote_video
+    remote = remote_video.identity(path)
+    if remote is not None:
+        return remote
     for _ in range(3):
         version = stat_version(path)
         key = (str(Path(path).resolve()), version)

@@ -68,7 +68,6 @@ def extract_frames(packed: str | Path, base_s: float, n_frames: int, ks: list[in
     after the last one the file has (a camera whose file ends a frame before the episode does) instead of raising;
     a frame missing before that, or a file with none of ks, still raises. A frame the decoder marks as damaged raises
     DamagedFrame, and never passes as the camera's picture."""
-    import av
     ks = sorted(set(int(k) for k in ks))
     if not ks:
         return {}
@@ -80,7 +79,8 @@ def extract_frames(packed: str | Path, base_s: float, n_frames: int, ks: list[in
     from prepare import display
     geom = display.geometry(str(packed))
     out = {}
-    with av.open(str(packed)) as c:
+    from label import remote_video
+    with remote_video.open_av(packed) as c:
         s = c.streams.video[0]
         # one decoder thread per stream: many episodes decode at once, so the host's CPU use is
         # bounded by the harness's global gate, not multiplied by the codec's own thread pool
