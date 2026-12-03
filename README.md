@@ -125,6 +125,7 @@ uv run python -m board serve --board data/review/mine --clips data/review/mine/c
 | [`--board-clips`](review/__main__.py) | `on` | `off` decodes each camera and writes no viewing copy |
 | [`--force`](review/__main__.py) | Off | Relabels every selected episode with new paid calls, keeping earlier replies and charges |
 | [`--retry-received EPISODE`](review/__main__.py) | None | Sends that episode's request again after an unusable reply the model wrote, or after a provider failure that has used its two automatic resends; repeat for each episode |
+| [`ARGUS_REMOTE_VIDEO`](label/remote_video.py) (environment) | `off`, every camera file is a local video | `on` also accepts a small JSON stand-in under a camera's file name, `{"remote_video": 1, "url": "https://...", "size": ..., "identity": ...}`, and reads that recording over HTTPS in place, with reconnects, instead of from a local copy. A resume matches a stand-in by its `identity`, not its URL |
 
 Rerunning a review with the same [`--out`](review/__main__.py) folder resumes it and reuses every output whose inputs are unchanged, matched by content hash ([`label/content_identity.py`](label/content_identity.py)). [`--free`](review/__main__.py) previews only the base requests, without field interpretation, routing, inspection or sensor cards.
 

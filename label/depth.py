@@ -62,7 +62,8 @@ def decode(entry: dict, pts_all, idx: list[int]) -> dict:
     out = {}
     if not want:
         return out
-    with av.open(str(entry["packed"])) as c:
+    from label import remote_video
+    with remote_video.open_av(entry["packed"]) as c:
         s = c.streams.video[0]
         s.codec_context.thread_count = 1
         for p in sorted(want):

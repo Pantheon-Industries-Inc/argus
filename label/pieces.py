@@ -124,7 +124,8 @@ def video_motion(ep: dict, n: int) -> np.ndarray:
     s = ep["sources"][v]
     pts = ep["times"].get(f"{v}_pts") if ep.get("times") is not None else None
     out = np.zeros(n)
-    with av.open(str(s["packed"])) as c:
+    from label import remote_video
+    with remote_video.open_av(s["packed"]) as c:
         st = c.streams.video[0]
         st.thread_type = "AUTO"
         if pts is not None:

@@ -283,7 +283,6 @@ def decode_gray(ep: dict, v: str) -> dict:
 
     A missing file raises (an infrastructure fault, not a data defect). A decoder error on an existing
     file is returned as "error" (upstream's video_decode_failure)."""
-    import av
     from av.video.reformatter import VideoReformatter
     s = ep["sources"][v]
     n = int(s["n_frames"])
@@ -308,7 +307,8 @@ def decode_gray(ep: dict, v: str) -> dict:
             placeholder[own[(own >= 0) & (own < n)]] = True
     info = {"n_expected": n, "error": None}
     try:
-        with av.open(str(path)) as c:
+        from label import remote_video
+        with remote_video.open_av(path) as c:
             st = c.streams.video[0]
             # frame threading returns the same frames in the same order
             st.codec_context.thread_count = DECODE_THREADS

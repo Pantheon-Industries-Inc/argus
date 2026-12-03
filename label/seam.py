@@ -225,7 +225,6 @@ def _video_frames(path: Path, times: list[float], start_s: float = 0.0) -> dict:
     """{time: image} from one camera's video: the last frame shown at or before each time. start_s is when the video's
     first frame falls on the recording's clock (an export's sync start_s), so recording time t is video time
     t - start_s."""
-    import av
     from label import frames as mf
     from prepare import display
     geom = display.geometry(str(path))
@@ -233,7 +232,8 @@ def _video_frames(path: Path, times: list[float], start_s: float = 0.0) -> dict:
     times = sorted(times)
     if not times:
         return out
-    with av.open(str(path)) as container:
+    from label import remote_video
+    with remote_video.open_av(path) as container:
         stream = container.streams.video[0]
         first = times[0] - start_s - 1.0
         container.seek(int(first / stream.time_base) if first > 0 else 0, stream=stream, backward=True)

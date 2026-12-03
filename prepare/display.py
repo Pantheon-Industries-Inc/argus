@@ -30,7 +30,8 @@ def geometry(path: str, ffprobe: str | None = None) -> dict:
         version = _version(path)
     except OSError:
         version = None
-    return dict(_geometry(str(path), version, ffprobe))
+    from label import remote_video
+    return dict(_geometry(remote_video.location(path), version, ffprobe))
 
 
 def _version(path) -> tuple:

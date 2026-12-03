@@ -58,7 +58,6 @@ def stream_motion(ep: dict, v: str) -> np.ndarray:
     stream v, one value per anchor interval (len = anchor frames - 1). Frames are matched by exact
     pts like frames.extract_frames; a stream paired to the anchor by real time (kmap) is
     summed over its own frames between consecutive anchor frames."""
-    import av
     s = ep["sources"][v]
     n = int(s["n_frames"])
     pts = ep["times"].get(f"{v}_pts") if ep.get("times") is not None else None
@@ -66,7 +65,8 @@ def stream_motion(ep: dict, v: str) -> np.ndarray:
     own = np.full(max(n - 1, 0), np.nan)
     if n == 0:
         return own
-    with av.open(str(s["packed"])) as c:
+    from label import remote_video
+    with remote_video.open_av(s["packed"]) as c:
         st = c.streams.video[0]
         st.codec_context.thread_count = 1
         if pts is not None:

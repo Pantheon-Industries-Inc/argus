@@ -32,6 +32,8 @@ from pathlib import Path
 
 import numpy as np
 
+from label import remote_video
+
 OP21 = ["wrist",
         "thumb_cmc", "thumb_mcp", "thumb_ip", "thumb_tip",
         "index_mcp", "index_pip", "index_dip", "index_tip",
@@ -116,7 +118,7 @@ def probe(path: str) -> dict:
     is its stored size turned, and pixels that are not square are made square (resample), so the keypoints are in
     the same picture the board's clip shows."""
     o = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
-                        "stream=width,height,r_frame_rate,avg_frame_rate,nb_read_packets", "-of", "json", path],
+                        "stream=width,height,r_frame_rate,avg_frame_rate,nb_read_packets", "-of", "json", *remote_video.ffmpeg_input(path)],
                        capture_output=True, text=True, check=True).stdout
     s = json.loads(o)["streams"][0]
     num, den = s["avg_frame_rate"].split("/")
@@ -131,7 +133,7 @@ def read_frames(path: str, W: int, H: int, resample: bool = False):
     """Yield RGB uint8 frames W x H as shown, decoded by ffmpeg (every frame, no dup/drop): turned upright as the
     file says, and scaled to square pixels when they are not (resample)."""
     vf = ["-vf", f"scale={W}:{H}:flags=lanczos,setsar=1"] if resample else []
-    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-vsync", "passthrough", *vf,
+    p = subprocess.Popen(["ffmpeg", "-v", "error", *remote_video.ffmpeg_input(path), "-map", "0:v:0", "-vsync", "passthrough", *vf,
                           "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, bufsize=W * H * 3 * 4)
     n = W * H * 3
     try:

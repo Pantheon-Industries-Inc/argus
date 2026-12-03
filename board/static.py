@@ -78,6 +78,7 @@ from board import hands as hands_overlay
 from board import serve as sa
 from board.to_board import dumps
 from board.label_projection import verdict_or_tasks
+from label import remote_video
 from board.public_export import project as public_json, public_build_manifest, publication_policy
 from label import content_identity
 from label.atomic import temporary_path, write_atomic, write_bytes_atomic
@@ -299,7 +300,7 @@ def probe(p: Path) -> dict:
     r = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
                         "stream=codec_type,codec_name,width,height,pix_fmt,nb_frames,avg_frame_rate,bit_rate"
                         ":format=duration,size",
-                        "-of", "json", str(p)], capture_output=True, text=True, timeout=60)
+                        "-of", "json", *remote_video.ffmpeg_input(p)], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise RuntimeError(f"ffprobe {p}: {r.stderr.strip()[:200]}")
     j = json.loads(r.stdout or "{}")
@@ -348,7 +349,7 @@ def _transcode(src: Path, dst: Path, part: Path, threads: int, main: bool) -> di
     import av
     compliant = _compliant(sp)
     if compliant:
-        with av.open(str(src)) as source:
+        with remote_video.open_av(src) as source:
             # An edit list hides encoded packets; decode it to preserve only the visible frames.
             compliant = not any(p.is_discard for p in source.demux(source.streams.video[0]) if p.size)
     if compliant:
@@ -358,7 +359,7 @@ def _transcode(src: Path, dst: Path, part: Path, threads: int, main: bool) -> di
             options.update(movie_timescale=str(bc.DISPLAY_TICKS_PER_S),
                            video_track_timescale=str(bc.DISPLAY_TICKS_PER_S))
         # Copy the actual sample lengths, which older ffmpeg demuxers omit and their MP4 muxer then guesses.
-        with av.open(str(src)) as source, av.open(str(part), "w", format="mp4", options=options) as target:
+        with remote_video.open_av(src) as source, av.open(str(part), "w", format="mp4", options=options) as target:
             target.metadata.update(source.metadata)
             streams = [source.streams.video[0]] + list(source.streams.audio[:1])
             outputs = {}
@@ -375,7 +376,7 @@ def _transcode(src: Path, dst: Path, part: Path, threads: int, main: bool) -> di
         mode = "encode"
         amap = ["-map", "0:a:0"] if sp["audio"] else []
         acodec = ["-c:a", "aac", "-b:a", "96k"] if sp["audio"] else []
-        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", "-i", str(src),
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", *remote_video.ffmpeg_input(src),
                "-map", "0:v:0", *amap, "-fps_mode", "passthrough",
                *bc.video_args(sp["w"], sp["h"], main, threads, sp["resample"]), *acodec,
                *(["-enc_time_base", "demux"] if fine_clock else []), *fine_clock, str(part)]

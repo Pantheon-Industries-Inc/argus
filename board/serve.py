@@ -74,6 +74,7 @@ import uuid
 from collections import OrderedDict, deque
 from pathlib import Path
 
+from label import remote_video
 from board.clips import DEPTH, clip_path    # one rule for where a camera's clip is, for the writer and this server
 from board.families import Families
 from board.label_projection import open_at_cut, shown_tasks, tasks_format, verdict_or_tasks
@@ -592,12 +593,11 @@ def _probe_uncached(p: Path) -> tuple:
     p = _source_path(p)
     r = subprocess.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0",
                         "-show_entries", "stream=width,height,avg_frame_rate:format=duration",
-                        "-of", "json", str(p)], capture_output=True, text=True, timeout=30, check=True,
+                        "-of", "json", *remote_video.ffmpeg_input(p)], capture_output=True, text=True, timeout=30, check=True,
                        **_source_process_options())
     j = json.loads(r.stdout)
     s = j["streams"][0]
-    import av
-    with av.open(str(p)) as c:
+    with remote_video.open_av(p) as c:
         from label.presented import presented
         pk = [(float(x.pts * x.time_base), float(x.duration * x.time_base)) for x in presented(c, c.streams.video[0])]
     # Some FFprobe builds omit packet lengths and stop their container duration at the final frame's start.
@@ -614,8 +614,7 @@ def _footage_seek(clip: Path, t0: float) -> float:
     """Seek relative to this camera, retaining its final GOP for EOF holds."""
     if t0 <= 0:
         return 0.0  # A whole-recording export reads from the native beginning without another probe.
-    import av
-    with av.open(str(_source_path(clip))) as container:
+    with remote_video.open_av(_source_path(clip)) as container:
         stream = container.streams.video[0]
         if stream.start_time is None or stream.duration is None:
             return 0.0
@@ -637,7 +636,7 @@ def footage_command(inputs: list, t0: float, t1: float, out: Path, threads: int 
     cmd = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-copyts"]
     for clip, _ in inputs:
         # from a few seconds early, so each camera has the frame showing at t0 (clips have a keyframe every 2 s)
-        cmd += ["-ss", f"{_footage_seek(clip, t0):.3f}", "-i", str(clip)]
+        cmd += ["-ss", f"{_footage_seek(clip, t0):.3f}", *remote_video.ffmpeg_input(clip)]
     g = [f"color=c=black:s={W}x{H}:r={fps}:d={t1 - t0:.3f},settb=AVTB,setpts=PTS+{t0:.3f}/TB[b0]"]
     # a camera keeps its last frame on to t1, as the page's video does once it has played to its end: the overlay
     # dropped a camera to black from its last frame's start (a 15 fps camera's last 1/30 s), so each is held there
