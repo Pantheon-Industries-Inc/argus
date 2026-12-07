@@ -85,4 +85,4 @@ def test_other_errors_are_not_retried(tmp_path, on, monkeypatch, code):
 
 
 def test_reconnects_on_the_retryable_statuses_only():
-    assert remote_video.AV_OPTIONS["reconnect_on_http_error"] == "408,429,500,502,503,504"
+    assert remote_video.AV_OPTIONS["reconnect_on_http_error"] == "408,429,502,503,504"
