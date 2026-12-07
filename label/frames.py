@@ -80,7 +80,8 @@ def extract_frames(packed: str | Path, base_s: float, n_frames: int, ks: list[in
     geom = display.geometry(str(packed))
     out = {}
     from label import remote_video
-    with remote_video.open_av(packed) as c:
+    # a URL that answers an HTTP error or ends early raises remote_video.ReadError (an OSError), never a decode fault
+    with remote_video.reading(packed), remote_video.open_av(packed) as c:
         s = c.streams.video[0]
         # one decoder thread per stream: many episodes decode at once, so the host's CPU use is
         # bounded by the harness's global gate, not multiplied by the codec's own thread pool

@@ -14,6 +14,7 @@ With the flag off (the default) read() finds no stand-in, location() is the path
 every reader behaves exactly as before."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -21,7 +22,9 @@ import os
 ENV = "ARGUS_REMOTE_VIDEO"
 KEY = "remote_video"
 MAX_BYTES = 64 << 10
-# ffmpeg's http options for a long read: reconnect on a dropped connection or a retryable status, 240 s I/O timeout
+# ffmpeg's http options for a long read: reconnect on a dropped connection or a transient status (408, 429, 502, 503,
+# 504). Never on 500, a generic server failure that may be a lasting bug: no fast reconnect loop on it; the unit fails
+# instead (reading, ReadError) and its caller's capped, backed-off resume decides. 240 s I/O timeout
 AV_OPTIONS = {"reconnect": "1", "reconnect_on_network_error": "1", "reconnect_on_http_error": "408,429,502,503,504",
               "reconnect_delay_max": "10", "timeout": "240000000", "rw_timeout": "240000000"}
 
@@ -77,6 +80,36 @@ def open_av(path, **kwargs):
     if extra:
         kwargs["options"] = {**extra, **(kwargs.get("options") or {})}
     return av.open(loc, **kwargs)
+
+
+class ReadError(OSError):
+    """Reading a recording over HTTPS failed: the store answered an HTTP error, or the input ended before the frames
+    asked for. A fault on our side, like a file that cannot be opened, and never the recording's: a caller that tells
+    a decode fault from a read failure by OSError (label/episode.py _decode_error) raises it, so the unit fails and is
+    redone instead of losing frames to it."""
+
+
+def read_failure(e: BaseException) -> bool:
+    """Whether PyAV's error e, raised while reading a URL, is the read failing in a way a later read may not: a server
+    error (PyAV's HTTPServerError, every 5xx: ffmpeg does not pass the code on; AV_OPTIONS already reconnected on
+    502, 503 and 504, never on 500), too many requests (429), or the input ending early (EOFError). A 408 is reconnected by
+    ffmpeg itself (AV_OPTIONS); PyAV folds it into HTTPOtherClientError with the other 4xx, which are not retried,
+    nor are 400, 401, 403 and 404. Data that arrives and does not decode (InvalidDataError and the like) stays the
+    recording's own fault."""
+    import av
+    return isinstance(e, (av.error.HTTPServerError, av.error.HTTPTooManyRequestsError, av.error.EOFError))
+
+
+@contextlib.contextmanager
+def reading(path):
+    """Around opening and decoding path with open_av: a read failure (read_failure) of its stand-in's URL is raised
+    as ReadError; a local file, and every other error, raise as they are."""
+    try:
+        yield
+    except Exception as e:
+        if read_failure(e) and location(path).startswith("https://"):
+            raise ReadError(f"reading the remote recording for {path} failed: {type(e).__name__}: {e}") from e
+        raise
 
 
 def identity(path) -> dict | None:
