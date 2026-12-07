@@ -22,9 +22,9 @@ import os
 ENV = "ARGUS_REMOTE_VIDEO"
 KEY = "remote_video"
 MAX_BYTES = 64 << 10
-# ffmpeg's http options for a long read: reconnect on a dropped connection or a retryable status (any 5xx: a store
-# under load answers 500 as well as 503), 240 s I/O timeout
-AV_OPTIONS = {"reconnect": "1", "reconnect_on_network_error": "1", "reconnect_on_http_error": "408,429,5xx",
+# ffmpeg's http options for a long read: reconnect on a dropped connection or a retryable status (408, 429, 500, 502,
+# 503, 504: a store under load answers 500 as well as 503; 501 and 505 say the request itself is wrong), 240 s I/O timeout
+AV_OPTIONS = {"reconnect": "1", "reconnect_on_network_error": "1", "reconnect_on_http_error": "408,429,500,502,503,504",
               "reconnect_delay_max": "10", "timeout": "240000000", "rw_timeout": "240000000"}
 
 
@@ -89,11 +89,14 @@ class ReadError(OSError):
 
 
 def read_failure(e: BaseException) -> bool:
-    """Whether PyAV's error e, raised while reading a URL, is the read failing rather than the data: an HTTP status
-    (PyAV's HTTP errors) or the input ending early (EOFError). Data that arrives and does not decode (InvalidDataError
-    and the like) stays the recording's own fault."""
+    """Whether PyAV's error e, raised while reading a URL, is the read failing in a way a later read may not: a server
+    error (PyAV's HTTPServerError, every 5xx: ffmpeg does not pass the code on, and AV_OPTIONS already reconnected on
+    500, 502, 503 and 504), too many requests (429), or the input ending early (EOFError). A 408 is reconnected by
+    ffmpeg itself (AV_OPTIONS); PyAV folds it into HTTPOtherClientError with the other 4xx, which are not retried,
+    nor are 400, 401, 403 and 404. Data that arrives and does not decode (InvalidDataError and the like) stays the
+    recording's own fault."""
     import av
-    return isinstance(e, (av.error.HTTPError, av.error.HTTPClientError, av.error.EOFError))
+    return isinstance(e, (av.error.HTTPServerError, av.error.HTTPTooManyRequestsError, av.error.EOFError))
 
 
 @contextlib.contextmanager
