@@ -624,7 +624,8 @@ def actor_views(ep: dict) -> list[str | None]:
 def _decode_error(e: Exception) -> bool:
     """Whether e is the decoder failing on a file that is there (PyAV's errors, the frame reader's own): a fault of the
     recording, which costs only the frames it hits. A file that is missing or cannot be opened (OSError, including
-    PyAV's FileNotFoundError and PermissionError) is a fault on our side and is never one of these."""
+    PyAV's FileNotFoundError and PermissionError, and remote_video.ReadError for a URL that answers an HTTP error or
+    ends early) is a fault on our side and is never one of these."""
     import av
     return isinstance(e, (av.error.FFmpegError, mf.FrameError)) and not isinstance(e, OSError)
 
