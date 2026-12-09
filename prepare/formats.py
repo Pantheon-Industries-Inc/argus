@@ -966,6 +966,17 @@ def inside(root: Path, p: Path) -> Path:
     return q
 
 
+def rel_posix(p: Path, base: Path) -> str:
+    """p as a POSIX path relative to base. inside() and the metadata sets give resolved paths, while a dataset's root
+    stays as the caller named it, so the two differ when the upload's path holds a link (Modal mounts its volume at
+    /data/jobs, a link to /__modal/volumes/<id>): then both are compared resolved."""
+    p, base = Path(p), Path(base)
+    try:
+        return p.relative_to(base).as_posix()
+    except ValueError:
+        return p.resolve().relative_to(base.resolve()).as_posix()
+
+
 def video_stream(c, path: Path):
     """The container's first video stream, or a plain reason why there is none."""
     if not c.streams.video:
@@ -6266,7 +6277,7 @@ def lerobot_metadata_paths(root: Path) -> set[Path]:
 
 def metadata_failure(reads: dict, p: Path, reason: str) -> None:
     """A failed metadata read stays named even when other rows or files can still be used."""
-    key = p.relative_to(reads["dir"]).as_posix()
+    key = rel_posix(p, reads["dir"])
     text = f"{key} could not be fully read: {reason}."
     if text not in reads["missing"]:
         reads["missing"].append(text)
@@ -6352,7 +6363,7 @@ def episode_row_fields(root: dict, p: Path, row: dict, eidx: int) -> dict:
     if bad:
         claims = json.loads(json.dumps({"episode_index": eidx, **bad},
                             default=lambda v: v.tolist() if hasattr(v, "tolist") else str(v)))
-        out["metadata_notes"] = {p.relative_to(root["dir"]).as_posix(): claims}
+        out["metadata_notes"] = {rel_posix(p, root["dir"]): claims}
     return out
 
 
@@ -6397,7 +6408,7 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
                     value = scalar(row["fields"][col])
                     if isinstance(value, str) and value.strip():
                         values.append(value.strip())
-                        sources.add(Path(path).relative_to(meta.parent).as_posix())
+                        sources.add(rel_posix(path, meta.parent))
                     else:
                         malformed = True
         if len(set(values)) == 1 and not malformed:
@@ -6640,7 +6651,7 @@ def no_video_note(root: dict, rdir: Path, data_files: list[Path]) -> None:
     if not data_files:
         return
     where = f" in {root['rel']}" if root["rel"] else ""
-    names = sorted({Path(p).relative_to(rdir).as_posix() for p in data_files})
+    names = sorted({rel_posix(p, rdir) for p in data_files})
     shown = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
     root["missing"].append(f"{len(data_files)} episode{'s' if len(data_files) != 1 else ''}{where} "
                            f"{'have' if len(data_files) != 1 else 'has'} a data file but no video ({shown}); an "
@@ -7191,7 +7202,7 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     if not columns and not failures:
         return
     for path, table in failures.items():
-        key = Path(path).relative_to(root["dir"]).as_posix()
+        key = rel_posix(path, root["dir"])
         for issue in table["issues"]:
             add_issue(ctx, "metadata_unreadable", f"{key} could not be fully read: {issue['why']}.", source=str(path))
     times = df["timestamp"].tolist() if "timestamp" in df else None
