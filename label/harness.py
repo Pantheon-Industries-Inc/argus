@@ -825,6 +825,11 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
     if dry_run:
         # why this episode will or will not pay for an evidence selection, counted by review before it spends
         fields['inspection'] = req.get('inspection_reason')
+        # why this episode will be labelled alone rather than in a grouped request (None when it can join one), by the
+        # rule a paid run applies to these same inputs; the data site counts a job's requests from it before it spends
+        from label import groups
+        fields['group_alone'] = groups.ineligible({'evidence_access': req['evidence_access'], 'content': req['content']},
+                                                  {**fields, 'piece': bool(context.get('piece'))})
     if assemble_only:
         return {'content': req['content'], 'img_bytes': req['image_bytes'], 'fields': fields,
                 'evidence_access': req['evidence_access'], 'pricing_quote': pricing_quote,

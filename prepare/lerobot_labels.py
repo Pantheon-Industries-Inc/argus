@@ -66,6 +66,58 @@ def _flag_spans(values, fps):
     return result
 
 
+def own_indices(df, column):
+    """The table indices this episode's frames point to through column, or None when that cannot be read: the
+    column is absent or a cell is not an index."""
+    from prepare.formats import recorded_index
+    if df is None or column not in df:
+        return None
+    try:
+        return {recorded_index(original(v)) for v in df[column].to_numpy()}
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty(claims):
+    """Whether every row recorded for one index holds no value: an empty or blank task and nothing else."""
+    return all(all(v is None or (isinstance(v, str) and not v.strip()) for v in c['fields'].values()) for c in claims)
+
+
+def represent_table_rows(ctx, path, rows, column, df):
+    """Mark a retained task table's rows represented, so the table alone never opens an evidence inspection
+    (label/source_eligibility.py needs_extra_evidence). A row this episode's frames do not point to is about other
+    episodes, and a row they point to that holds one task text reaches the prompt as the instruction or a recorded
+    step. An empty row (no field holds a value) has nothing an inspection could read, so it is represented too, and
+    the reader's issue for it stays on the episode. Only a row the episode points to that conflicts (rows for one
+    index that disagree, or several text fields) stays unrepresented, so only that episode is inspected. DROID,
+    fractal and bridge each carry one empty task row, and 22% of DROID 1.0.1's episodes (145h of 511h) point to it;
+    before this every episode of a LeRobot v2 dataset with a tasks.jsonl was inspected and labelled alone. When the
+    episode's own indices cannot be read, nothing is marked."""
+    from collections import defaultdict
+    from label.source_eligibility import mark_json
+    from prepare.annotations import _label
+    from prepare.formats import recorded_index
+    own = own_indices(df, column)
+    if own is None or not isinstance(rows, list):
+        return
+    claims, numbers = defaultdict(list), defaultdict(list)
+    for number, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        try:
+            index = recorded_index(row.get('task_index'))
+        except (TypeError, ValueError):
+            index = None            # no frame can point to a row without an index
+        claims[index].append({'fields': {k: v for k, v in row.items() if k != 'task_index'}})
+        numbers[index].append(number)
+    represented = ctx.setdefault('represented_source_members', {})
+    for index, at in numbers.items():
+        if index in own and _label(claims[index])['why'] is not None and not _empty(claims[index]):
+            continue
+        for number in at:
+            mark_json(represented, str(path), f'/{number}')
+
+
 def retain_metadata(ctx, root, df, data_path):
     """Retain owned instructions and typed publisher rows while projecting safe judgment notes."""
     from prepare import formats
@@ -99,11 +151,12 @@ def retain_metadata(ctx, root, df, data_path):
         if statuses and all(status == statuses[0] for status in statuses):
             publisher['task_status'] = statuses[0]
     recorded = ctx.setdefault('recorded_metadata', {})
-    for stem in TABLE_COLUMNS:
+    for stem, column in TABLE_COLUMNS.items():
         path = Path(root['dir']) / 'meta' / (stem + '.jsonl')
         if path.exists():
             recorded[str(path)] = original(formats.read_jsonl(path, root))
             root['metadata_read'].add(path.resolve())
+            represent_table_rows(ctx, path, recorded[str(path)], column, df)
     if df is not None:
         columns = {}
         for column in sorted(publisher_columns(df.columns)):
