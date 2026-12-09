@@ -274,6 +274,16 @@ def _call_openai(content: list, model: str, reasoning: str, api_key: str, max_to
 UNKNOWN_OUTCOME_STATUS = frozenset({504, 520, 521, 522, 523, 524})
 TRANSIENT_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 529})
 FLEX_UNPAID_ATTEMPTS = 8     # flex capacity comes back in minutes, so its backoff runs to about 4 minutes
+
+
+def flex_unpaid_attempts() -> int:
+    """How many times a flex request the provider rejects unpaid is sent before --flex-fallback decides what follows:
+    FLEX_UNPAID_ATTEMPTS, about 4 minutes of backoff, or ARGUS_FLEX_ATTEMPTS for a run that cannot wait that long (2 is
+    one retry, a few seconds later). Never below 1."""
+    try:
+        return max(1, int(os.environ.get("ARGUS_FLEX_ATTEMPTS") or FLEX_UNPAID_ATTEMPTS))
+    except ValueError:
+        return FLEX_UNPAID_ATTEMPTS
 UNPAID_ATTEMPTS = 4          # a provably unpaid failure is retried even on a paid call: retrying it cannot pay twice
 
 
@@ -565,7 +575,7 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                                  headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
                                           **(OPENROUTER_APP_HEADERS if url == OPENROUTER_URL else {})})
     flex = body.get('service_tier') == 'flex'
-    unknown_left, unpaid_left = attempts, max(attempts, FLEX_UNPAID_ATTEMPTS if flex else UNPAID_ATTEMPTS)
+    unknown_left, unpaid_left = attempts, max(attempts, flex_unpaid_attempts() if flex else UNPAID_ATTEMPTS)
     rate_left = RATE_LIMIT_ATTEMPTS
     paced = url == OPENROUTER_URL and not flex     # OpenRouter's rate limit gets the 30 to 60 s wait
 
