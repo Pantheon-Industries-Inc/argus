@@ -66,7 +66,8 @@ IMPLEMENTATION_SHA256 = hashlib.sha256(b''.join(path.read_bytes() for path in (
 PREPARED_CONTEXT = frozenset('''episode_id episode_index dataset profile robot_type state_kind state_note state_why
 state_unaligned fps duration_s n_state_frames real_times clocks clock_start_s clock_zero_s presentation_times
 cameras depth signals source instruction instruction_note task_label capture_qc sensor_checks stream_checks
-stream_pairing check_versions reader_issues contacts unshown_cameras recorded_jumps gripper_channels gripper_value piece
+stream_pairing check_versions reader_issues contacts unshown_cameras recorded_jumps gripper_channels state_values
+unread_state gripper_value piece
 packaging collection_note data_dictionary retained_evidence_root recorded_camera_ns recorded_mcap_fields recorded_hdf5_metadata'''.split())
 # task_mode is a source's declared scope, kept as provenance (prepare/annotations.py declared_context): it no longer
 # shapes the request, and it is never offered for inspection either, since it says nothing about the footage.

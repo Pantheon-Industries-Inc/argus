@@ -474,6 +474,28 @@ def state_span(ep: dict) -> tuple[int, int]:
     return 0, T
 
 
+def unread_state(ep: dict) -> tuple[np.ndarray, np.ndarray | None] | None:
+    """(values, action) of a recorded state the kinematic checks cannot read by name: the signal context.json
+    unread_state names (prepare/formats.py mark_unread_state) as frames by values on the anchor's frames, and the
+    action signal beside it when it has the same width, else None in its place. The checks that need no names read
+    it (checks/stream_pairing.py state_values and recorded_jumps, checks/capture_qc.py structure checks), and plan
+    finds its still spans in it. None for an episode with an arm state, a note that is no longer about the layout, or
+    no such signal of one row per frame with an established time on the video (untimed_signals)."""
+    us = ep["context"].get("unread_state")
+    if state_kind(ep) != "none" or ep["context"].get("state_why") != "layout" or not isinstance(us, dict):
+        return None
+    if us.get("signal") in untimed_signals(ep):
+        return None
+    signals = ep.get("signals") or {}
+    values = signals.get(us.get("signal"))
+    if values is None or np.ndim(values) != 2 or not np.shape(values)[1] or len(values) != len(ep["state"]):
+        return None
+    action = signals.get(us.get("action"))
+    if action is not None and np.shape(action) != np.shape(values):
+        action = None
+    return np.asarray(values, dtype=np.float64), (None if action is None else np.asarray(action, dtype=np.float64))
+
+
 def plan(ep: dict) -> dict:
     """Frames to send plus the deterministic checks we report ourselves. With no usable arm state, the quiet spans of
     the signals choose the extra instants (pl["quiet_spans"])."""
@@ -527,7 +549,13 @@ def plan(ep: dict) -> dict:
         # again, are sent as an arm's still span would give them (label/signals.py quiet_spans), never as a claim
         from label import signals as sg
         untimed = untimed_signals(ep)
-        quiet = sg.quiet_spans({k: np.asarray(v)[:n] for k, v in ep["signals"].items() if k not in untimed},
+        unread = unread_state(ep)
+        # a recorded state whose values carry no names is still the arm: it falls quiet on its own values, as a named
+        # arm's still span does on its state alone, whatever a noisier signal beside it (an effort) does. On
+        # villekuosmanen/agilex_pick_out_clip episode 12 the arms hold within 1.6% of each value's range for 3s while
+        # its effort values swing, a span the signals together never gave
+        quiet = sg.quiet_spans({"state": unread[0][:n]} if unread is not None else
+                               {k: np.asarray(v)[:n] for k, v in ep["signals"].items() if k not in untimed},
                                int(round(ms.MIN_STILL_S * fps)))
         sample_spans = quiet
     presentation = (ep.get('times') or {}).get(a)

@@ -3,6 +3,7 @@
     python -m checks.stream_pairing [--jobs N] [--force] EPISODES [EPISODES ...]              stream_pairing
     python -m checks.stream_pairing --jumps [--jobs N] [--force] EPISODES [EPISODES ...]      recorded_jumps
     python -m checks.stream_pairing --grippers [--jobs N] [--force] EPISODES [EPISODES ...]   gripper_channels
+    python -m checks.stream_pairing --values [--jobs N] [--force] EPISODES [EPISODES ...]     state_values
 
 EPISODES are folders of prepared episode_* folders. Each mode reads the episode's context.json, sources.json,
 state.npz, its real-times file and kmap_*.npy files if the sources name them, and (stream_pairing, recorded_jumps)
@@ -30,6 +31,12 @@ in a table.
 gripper_channels: a gripper whose recorded value is exactly the same at every frame of the episode. That is
 either a gripper that was never used or a gripper whose sensor did not record; which one is decided on the
 frames. It needs the state only.
+
+A recorded state whose value names say no joint, gripper or pose axis (lerobot/koch_pick_place_5_lego's motor_0 to
+motor_5) still gets the checks that need no names (label/episode.py unread_state). recorded_jumps measures each
+value's step against the value's own observed range and compares it with the anchor camera, and state_values flags a
+state that never changes or stops changing while the camera keeps changing, and measures its lag behind an action of
+the same width. No gripper or angle check runs on it.
 """
 from __future__ import annotations
 
@@ -208,6 +215,8 @@ def joint_steps(ep: dict, g: int) -> np.ndarray:
 JUMP_FACTOR = 5.0          # a candidate step is this many times the actor's own 95th-percentile step
 # and at least this big (cm, or deg of the largest joint), per typical frame interval
 JUMP_FLOOR = {"ee_pose": 3.0, "joints": 5.0}
+# and, for a recorded state whose values carry no names or units, at least this percentage of the value's own range
+JUMP_FLOOR_SHARE = 10.0
 VISUAL_JUMP = 2.0          # the camera's change at the step must exceed this many times its window median
 ISOLATION = 3.0            # a leap, not fast motion: the step is at least this many times the steps on either side
 
@@ -224,11 +233,47 @@ def _steps(ep: dict, g: int) -> tuple[np.ndarray, np.ndarray]:
         raw = joint_steps(ep, g).max(axis=1)
     else:
         raw = np.linalg.norm(np.diff(s[:, o:o + 3], axis=0), axis=1) * 100
-    ts = np.array([me.frame_time(ep, k) for k in range(len(s))], dtype=np.float64)
+    return _per_interval(ep, raw)
+
+
+def _per_interval(ep: dict, raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Steps raw (one per pair of consecutive anchor frames) rescaled to one typical frame interval, and the raw
+    intervals (_steps)."""
+    ts = np.array([me.frame_time(ep, k) for k in range(len(raw) + 1)], dtype=np.float64)
     dt = np.diff(ts)
     pos = dt[dt > 1e-4]
     ref = float(np.median(pos)) if len(pos) else 1.0
     return raw * ref / np.maximum(dt, ref), dt
+
+
+def value_ranges(values: np.ndarray) -> np.ndarray:
+    """Each value's observed range over the frames with a reading: its 1st to 99th percentile, or its whole range when
+    those two are equal (a value that rests at one reading for most of the episode); NaN for a value with no reading or
+    one that never changes. A recorded state whose values carry no names says nothing about their units, so its checks
+    measure each value against this range."""
+    v = np.asarray(values, dtype=np.float64)
+    out = np.full(v.shape[1], np.nan)
+    for j in range(v.shape[1]):
+        x = v[:, j][np.isfinite(v[:, j])]
+        if len(x) < 2:
+            continue
+        lo, hi = np.percentile(x, [1, 99])
+        r = hi - lo if hi > lo else float(x.max() - x.min())
+        out[j] = r if r > 0 else np.nan
+    return out
+
+
+def share_steps(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(step, value) per pair of consecutive frames: the largest step of any value as a percentage of that value's
+    observed range (value_ranges), and which value made it; NaN (and -1) where no value has a reading on both sides."""
+    v = np.asarray(values, dtype=np.float64)
+    rng = value_ranges(v)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        st = np.abs(np.diff(v, axis=0)) / rng * 100
+    st = np.where(np.isfinite(st), st, -1.0)
+    which = st.argmax(axis=1) if st.shape[1] else np.zeros(len(st), dtype=int)
+    best = st[np.arange(len(st)), which] if st.shape[1] else np.full(len(st), -1.0)
+    return np.where(best >= 0, best, np.nan), np.where(best >= 0, which, -1)
 
 
 def jumps(ep_dir: Path) -> dict | None:
@@ -238,10 +283,13 @@ def jumps(ep_dir: Path) -> dict | None:
     state is not on the cameras' frames (unaligned)."""
     ep = me.load(ep_dir)
     kind = me.state_kind(ep)
-    if kind == "none":
+    unread = me.unread_state(ep)
+    if kind == "none" and unread is None:
         return None                         # nothing recorded to jump
     if unaligned(ep):
         return unaligned(ep)
+    if unread is not None:
+        return _unread_jumps(ep, unread[0])
     sa, sb = me.state_span(ep)
     span = me.joint_span(ep) if kind == "joints" else None
     unit = "cm" if kind == "ee_pose" else "deg" if span is None else "% of range"
@@ -281,6 +329,124 @@ def jumps(ep_dir: Path) -> dict | None:
                     f"not a leap) and >= {ISOLATION:g} x the steps on either side (a leap, not fast motion), while "
                     f"the actor's own camera changes no more than {VISUAL_JUMP:g} x its median over the surrounding "
                     f"7 frames"}
+
+
+def value_name(ep: dict, j: int) -> str:
+    """The unread state's value j by the name its recording gives it, else by its position."""
+    sig = (ep["context"].get("unread_state") or {}).get("signal")
+    names = (ep.get("signal_meta") or {}).get(sig, {}).get("names")
+    return str(names[j]) if isinstance(names, list) and len(names) > j >= 0 else f"value {j}"
+
+
+def _unread_jumps(ep: dict, values: np.ndarray) -> dict:
+    """recorded_jumps on a recorded state whose values carry no joint or gripper names (label/episode.py
+    unread_state): one actor, the recorded state, whose step is its largest value's step as a percentage of that
+    value's observed range (share_steps), compared with the anchor camera, which a real leap of the robot changes
+    as it changes a mounted one. The same rule as an arm's, with JUMP_FLOOR_SHARE as its floor."""
+    raw, which = share_steps(values)
+    st, dts = _per_interval(ep, raw)
+    st = np.where(np.isfinite(st), st, 0.0)
+    rule = (f"a single-frame step of a recorded value >= max({JUMP_FLOOR_SHARE:g}% of its observed range, "
+            f"{JUMP_FACTOR:g} x the state's 95th-percentile step), every step rescaled to one typical frame interval, "
+            f"and >= {ISOLATION:g} x the steps on either side, while the anchor camera changes no more than "
+            f"{VISUAL_JUMP:g} x its median over the surrounding 7 frames; a value's observed range is its 1st to 99th "
+            f"percentile, as the values carry no units")
+    if len(st) < 10:
+        return {"events": [], "flagged": False, "rule": rule}
+    p95 = float(np.percentile(st, 95))
+    thr = max(JUMP_FLOOR_SHARE, JUMP_FACTOR * p95)
+
+    def isolated(i: int) -> bool:
+        nb = [st[j] for j in (i - 1, i + 1) if 0 <= j < len(st)]
+        return not nb or st[i] >= ISOLATION * max(nb)
+    cam = me.anchor(ep)
+    events = []
+    for i in [int(i) for i in np.argsort(st)[::-1][:6] if st[i] >= thr and isolated(int(i))][:3]:
+        ev = {"actor": "recorded state", "value": value_name(ep, int(which[i])), "t_s": round(me.frame_time(ep, i + 1), 3),
+              "step": round(float(st[i]), 2), "unit": "% of range", "typical_p95": round(p95, 3),
+              "dt_s": round(float(dts[i]), 3), "camera": cam}
+        reason = camera_alignment_reason(ep, cam)
+        if reason:
+            ev["not_assessed"] = reason
+        else:
+            ev.update(_camera_at(ep, cam, i))
+        events.append(ev)
+    return {"events": events, "flagged": any(e.get("visual_jump") is False for e in events), "rule": rule}
+
+
+# A stretch where every value of a recorded state without names reads exactly what it read the frame before, for at
+# least this long, while the anchor camera keeps changing, is a state that stopped recording (state_values). The
+# longest such stretch on lerobot/koch_pick_place_5_lego's 50 episodes is 1.07 s.
+STUCK_RUN_S = 3.0
+# the camera keeps changing when its median change over the stretch is at least this share of its median change over
+# the frames where the state moves
+CAMERA_MOVING = 0.5
+# lag search on values in shares of their observed range: a state moves when its values move at least this share of
+# their range per second (timebase.MOVING_RAD_S for joints in radians)
+MOVING_SHARE_S = 0.15
+
+
+def state_values(ep_dir: Path) -> dict | None:
+    """context["state_values"]: the checks that need no value names on a recorded state whose values carry none
+    (label/episode.py unread_state); None for any other episode. A state none of whose values ever changes, or that
+    stops changing in every value for STUCK_RUN_S or longer while the anchor camera keeps changing, is flagged. The
+    values that never change, and how many frames the state trails an action of the same width
+    (checks/timebase.py follower_lag_frames on each value's share of its range), are reported."""
+    ep = me.load(ep_dir)
+    unread = me.unread_state(ep)
+    if unread is None:
+        return None
+    if unaligned(ep):
+        return unaligned(ep)
+    values, action = unread
+    fps = me.ep_fps(ep)
+    w = values.shape[1]
+    read = np.isfinite(values)
+    flat = [j for j in range(w) if read[:, j].sum() >= 2 and np.nanmax(values[:, j]) == np.nanmin(values[:, j])]
+    out = {"values": w, "frames": len(values), "constant_values": [value_name(ep, j) for j in flat]}
+    out["stuck"] = bool(len(flat) == w and len(values) > 1)
+    # the longest stretch of frames over which every value repeats its last reading exactly (a missing reading breaks it)
+    with np.errstate(invalid="ignore"):
+        same = np.all(np.diff(values, axis=0) == 0, axis=1) & read[1:].all(axis=1) & read[:-1].all(axis=1)
+    best, start, run = 0, 0, 0
+    for i, s in enumerate(same):
+        run = run + 1 if s else 0
+        if run > best:
+            best, start = run, i - run + 1
+    out["longest_still_s"] = round(best / fps, 2)
+    if not out["stuck"] and best / fps >= STUCK_RUN_S:
+        cam = me.anchor(ep)
+        run = {"t_s": round(me.frame_time(ep, start), 3), "seconds": round(best / fps, 2), "camera": cam}
+        reason = camera_alignment_reason(ep, cam)
+        if reason:
+            run["not_assessed"] = reason
+        else:
+            motion = stream_motion(ep, cam)
+            n = min(len(motion), len(same))
+            inside = np.zeros(n, dtype=bool)
+            inside[start:start + best] = True
+            moving = ~same[:n] & np.isfinite(motion[:n])
+            during = motion[:n][inside & np.isfinite(motion[:n])]
+            if len(during) and moving.any():
+                ref = float(np.median(motion[:n][moving]))
+                run.update(image_change_median=round(float(np.median(during)), 3), image_change_moving=round(ref, 3),
+                           camera_moving=bool(np.median(during) >= CAMERA_MOVING * ref))
+        out["still_run"] = run
+    out["follower_lag_frames"] = None
+    if action is not None:
+        from checks import timebase
+        rng = value_ranges(values)
+        cols = [j for j in range(w) if np.isfinite(rng[j])]
+        if cols:
+            out["follower_lag_frames"] = timebase.follower_lag_frames(
+                values[:, cols] / rng[cols], action[:, cols] / rng[cols], fps, columns=list(range(len(cols))),
+                moving=MOVING_SHARE_S)
+    out["flagged"] = bool(out["stuck"] or (out.get("still_run") or {}).get("camera_moving"))
+    out["rule"] = (f"a recorded state none of whose values ever changes, or whose every value repeats its reading "
+                   f"exactly for {STUCK_RUN_S:g} s or more while the anchor camera's median image change stays at least "
+                   f"{CAMERA_MOVING:g} x its median where the state moves; the values carry no names, so no gripper or "
+                   f"angle check is run")
+    return out
 
 
 def _own_steps(ep: dict, cam: str, i: int, n: int) -> list[int]:
@@ -361,10 +527,11 @@ def grippers(ep_dir: Path) -> dict | None:
 # mode -> (context.json key, check, the result field that counts as a finding)
 MODES = {"pairing": ("stream_pairing", pairing, "crossed"),
          "jumps": ("recorded_jumps", jumps, "flagged"),
-         "grippers": ("gripper_channels", grippers, "flagged")}
+         "grippers": ("gripper_channels", grippers, "flagged"),
+         "values": ("state_values", state_values, "flagged")}
 
 # Bump the affected mode when its measurement or decision rule changes.
-ALGORITHM_VERSIONS = {"stream_pairing": 2, "recorded_jumps": 3, "gripper_channels": 1}
+ALGORITHM_VERSIONS = {"stream_pairing": 2, "recorded_jumps": 4, "gripper_channels": 1, "state_values": 1}
 
 
 def needs_check(ctx: dict, mode: str) -> bool:
@@ -402,8 +569,10 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--jumps", action="store_true", help="find recorded jumps instead of checking stream pairing")
     mode.add_argument("--grippers", action="store_true", help="find recorded gripper openings that never change instead")
+    mode.add_argument("--values", action="store_true",
+                      help="run the checks that need no value names on a recorded state whose values carry none")
     args = ap.parse_args()
-    name = "grippers" if args.grippers else "jumps" if args.jumps else "pairing"
+    name = "values" if args.values else "grippers" if args.grippers else "jumps" if args.jumps else "pairing"
     key, _, field = MODES[name]
     eps = []
     for root in args.roots:

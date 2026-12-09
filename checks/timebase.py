@@ -121,7 +121,8 @@ def moving_speed(context: dict | None) -> float:
 
 
 def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0,
-                        max_lag_s: float = MAX_LAG_S, moving: float = MOVING_RAD_S) -> float | None:
+                        max_lag_s: float = MAX_LAG_S, moving: float = MOVING_RAD_S,
+                        columns: list[int] | None = None) -> float | None:
     """Median over the 12 arm joints of how many frames the follower (state) trails the leader
     (action), from the peak of the velocity cross-correlation with a parabolic sub-frame fit. Lags up to
     max_lag_s are searched, in this recording's frames at fps: the delay is a time, so at 120 fps it spans four
@@ -129,21 +130,24 @@ def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0
     correlation rather than spreading through it, and a joint that never moves (or never reads) is skipped. So are the
     recorder's timing faults (sample_jitter): a skipped or repeated sample is one step in both streams that is not
     one frame interval of motion, so both streams jump together there, and faults that come at a regular period
-    would otherwise add a peak at that period."""
+    would otherwise add a peak at that period. columns and moving (the speed below which a step is not motion, per
+    second) default to the 12 arm joints in radians; a state of other values passes its own (checks/stream_pairing.py
+    state_values passes every value as a share of its range)."""
+    columns = JOINTS if columns is None else list(columns)
     s = np.asarray(state, dtype=np.float64)
     a = np.asarray(action, dtype=np.float64)
     fps = stored_number(fps)
     if fps is None or not fps > 0:
         return None
     max_lag = max(2, int(np.ceil(max_lag_s * fps)))
-    if s.ndim != 2 or s.shape != a.shape or s.shape[1] <= max(JOINTS) or len(s) < 4 * max_lag:
+    if not columns or s.ndim != 2 or s.shape != a.shape or s.shape[1] <= max(columns) or len(s) < 4 * max_lag:
         return None
     fault = np.zeros(len(s) - 1, dtype=bool)
-    r = _step_ratios(s, fps, moving)
+    r = _step_ratios(s, fps, moving, columns)
     if r is not None:
         fault[1:-1] = np.logical_or(*_faults(r))
     lags = []
-    for j in JOINTS:
+    for j in columns:
         x = np.diff(a[:, j])
         y = np.diff(s[:, j])
         okx, oky = np.isfinite(x) & ~fault, np.isfinite(y) & ~fault
@@ -167,14 +171,16 @@ def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0
     return round(float(np.median(lags)), 3) if lags else None
 
 
-def _step_ratios(state: np.ndarray, fps: float = 30.0, moving: float = MOVING_RAD_S) -> np.ndarray | None:
-    """Each state step over the mean of its two neighbours (the 12 arm joints), NaN where those neighbours move less
-    than MOVING_RAD_S or a reading is missing; None when the state has too few steps. Entry i is the step between
-    frames i + 1 and i + 2."""
+def _step_ratios(state: np.ndarray, fps: float = 30.0, moving: float = MOVING_RAD_S,
+                 columns: list[int] | None = None) -> np.ndarray | None:
+    """Each state step over the mean of its two neighbours (the 12 arm joints, or columns), NaN where those neighbours
+    move less than moving or a reading is missing; None when the state has too few steps. Entry i is the step
+    between frames i + 1 and i + 2."""
+    columns = JOINTS if columns is None else list(columns)
     s = np.asarray(state, dtype=np.float64)
-    if s.ndim != 2 or s.shape[1] <= max(JOINTS):
+    if not columns or s.ndim != 2 or s.shape[1] <= max(columns):
         return None
-    v = np.linalg.norm(np.diff(s[:, JOINTS], axis=0), axis=1)
+    v = np.linalg.norm(np.diff(s[:, columns], axis=0), axis=1)
     if len(v) < 3:
         return None
     nb = (v[:-2] + v[2:]) / 2
