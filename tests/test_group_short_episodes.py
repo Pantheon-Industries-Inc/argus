@@ -89,7 +89,7 @@ def _run(tmp_path, episodes, **kw):
     out = tmp_path / 'out'
     code = harness.run_batch(episodes, out, keys=['sk-or-fake'], concurrency=2, force=False,
                              model='openai/gpt-6-astra', reasoning='medium', max_tokens=20000, timeout=5, cell_w=128,
-                             max_spend=20, group_short_episodes=True, **kw)
+                             max_spend=20, group_short_episodes=5, **kw)
     return code, out
 
 
@@ -174,10 +174,11 @@ def test_an_unanswered_grouped_call_settles_each_member_at_its_share(tmp_path):
     assert settled['released_usd'] == pytest.approx(2.0 - 0.4)
 
 
-def test_groups_hold_at_most_ten_episodes_and_450s_of_one_instruction_set():
+def test_groups_hold_at_most_the_asked_count_and_450s_of_one_instruction_set():
     def members(n, seconds, key='a'):
         return [(f'{key}{i}', key, seconds, 3, 1e5) for i in range(n)]
-    assert [len(g) for g in groups.plan(members(12, 8.0), max_images=500, max_bytes=5e7)] == [10, 2]
+    assert [len(g) for g in groups.plan(members(12, 8.0), max_images=500, max_bytes=5e7)] == [5, 5, 2]
+    assert [len(g) for g in groups.plan(members(12, 8.0), max_images=500, max_bytes=5e7, max_episodes=10)] == [10, 2]
     assert [len(g) for g in groups.plan(members(5, 100.0), max_images=500, max_bytes=5e7)] == [4, 1]
     mixed = groups.plan(members(3, 8.0, 'a') + members(2, 8.0, 'b'), max_images=500, max_bytes=5e7)
     assert mixed == [['a0', 'a1', 'a2'], ['b0', 'b1']]

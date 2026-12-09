@@ -2652,7 +2652,7 @@ def run_batch(episodes: list[Path], out_dir: Path, *, execution_lease_fd=None, s
 
 def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurrency: int, force: bool,
               max_spend: float = 0.0, output_path: Path | None = None,
-              retry_received: list[str] | None = None, group_short_episodes: bool = False, **label_kw) -> int:
+              retry_received: list[str] | None = None, group_short_episodes: int = 0, **label_kw) -> int:
     """Resume verified outputs and reserve each call within this invocation's allowance."""
     if not math.isfinite(max_spend) or max_spend < 0:
         raise ValueError('spend allowance must be finite and nonnegative')
@@ -3100,7 +3100,8 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
             todo, out_for, label_kw=label_kw, pool=pool, concurrency=concurrency, max_spend=max_spend,
             fresh=lambda ep: ep.name not in auto_resent and ep.name not in retry_received
             and billing_record(out_dir, out_for(ep).name) is None,
-            allowance=allowance, spend_lock=spend_lock, spent=spent, pending=pending)
+            allowance=allowance, spend_lock=spend_lock, spent=spent, pending=pending,
+            max_episodes=group_short_episodes)
         done += g_done
         total_cost += g_cost
     ex = ThreadPoolExecutor(max_workers=concurrency)
@@ -3170,7 +3171,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
 
 
 def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, fresh, allowance, spend_lock, spent,
-                     pending):
+                     pending, max_episodes):
     """Label the short episodes of todo several to a request (label/groups.py, label_group) and return (episodes labelled,
     their cost, the episodes still to label one at a time): every episode that is not fresh (sent before), not
     eligible, alone in its group, or that its group's reply left without a usable annotation. One reservation holds
@@ -3211,7 +3212,8 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
                         got['fields']['config']['timesteps_s'][-1],
                         len(images), got['img_bytes']))
     plan = [g for g in groups.plan(members, max_images=MAX_IMAGES,
-                                   max_bytes=me.image_limit_bytes(kw['model']) / IMAGE_SIZE_INFLATION) if len(g) > 1]
+                                   max_bytes=me.image_limit_bytes(kw['model']) / IMAGE_SIZE_INFLATION,
+                                   max_episodes=max_episodes) if len(g) > 1]
     if not plan:
         return 0, 0.0, todo
     print(f'grouping: {sum(len(g) for g in plan)} short episode(s) in {len(plan)} request(s), '
@@ -3335,6 +3337,7 @@ def inherited_review_lease(folder: Path) -> int | None:
 
 
 def main() -> int:
+    from label import groups
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--episode-dir", type=Path, help="label one episode")
@@ -3380,9 +3383,9 @@ def main() -> int:
                     help="send requests to a model whose search fee no cap can limit, with a warning, and stop at the first "
                          "reply that counts a search (default: refuse them; label/pricing.py)")
     ap.add_argument("--dry-run", action="store_true", help="build and record every request without calling the model")
-    ap.add_argument("--group-short-episodes", action="store_true",
-                    help="send fresh short episodes several to a request, each still recorded and checked on its own "
-                         "(label/groups.py); off by default")
+    ap.add_argument("--group-short-episodes", nargs="?", type=int, const=groups.GROUP_EPISODES, default=0,
+                    metavar="N", help="send fresh short episodes up to N to a request (5 when N is left out), each "
+                                      "still recorded and checked on its own (label/groups.py); off by default")
     args = ap.parse_args()
 
     keys = get_keys() or (["dry-run"] if args.dry_run else [])

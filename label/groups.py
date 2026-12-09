@@ -10,7 +10,7 @@ own record, labels, checks and board entry.
 
 Only plain short episodes are grouped (ineligible): no sensor evidence or evidence inspection, no part of a long
 recording, no resend of an earlier reply, and at most GROUP_EPISODE_MAX_S of footage. A group holds episodes with the
-same shared instructions, at most GROUP_MAX_EPISODES of them and GROUP_MAX_S of footage. An episode the reply leaves
+same shared instructions, at most the run's --group-short-episodes count and GROUP_MAX_S of footage. An episode the reply leaves
 out or answers unusably, and every episode of a reply that is cut off or does not parse, is labelled again on its own
 in the same run, carrying its share of the group's charge in its billing history.
 """
@@ -24,7 +24,9 @@ import json
 GROUP_EPISODE_MAX_S = 60.0
 # A group's footage and members: 450s is the part length a long recording is cut into (label/policy.py part_max_s).
 GROUP_MAX_S = 450.0
-GROUP_MAX_EPISODES = 10
+# Five to a request is the default: on 20 UMI clips, ten to a request called a red triangular block a binder clip in
+# two runs of four, which neither five to a request nor one request per episode did in seven runs between them.
+GROUP_EPISODES = 5
 # The answer a grouped request asks room for, per episode: ten short UMI episodes wrote at most 2,351 output tokens
 # each with reasoning, so this is over three times that. The harness caps it at --max-tokens.
 ANSWER_TOKENS_PER_EPISODE = 8000
@@ -60,12 +62,13 @@ def shared_key(content: list) -> str:
     return hashlib.sha256(content[0]['text'].encode('utf-8')).hexdigest()
 
 
-def plan(members: list[tuple[str, str, float, int, float]], *, max_images: int, max_bytes: float) -> list[list[str]]:
+def plan(members: list[tuple[str, str, float, int, float]], *, max_images: int, max_bytes: float,
+         max_episodes: int = GROUP_EPISODES) -> list[list[str]]:
     """Groups of episode names, in the order given. members: (name, shared key, seconds, images, image bytes)."""
     groups, open_by_key = [], {}
     for name, key, seconds, images, size in members:
         g = open_by_key.get(key)
-        if (g is None or len(g['names']) >= GROUP_MAX_EPISODES or g['s'] + seconds > GROUP_MAX_S
+        if (g is None or len(g['names']) >= max_episodes or g['s'] + seconds > GROUP_MAX_S
                 or g['images'] + images > max_images or g['bytes'] + size > max_bytes):
             g = {'names': [], 's': 0.0, 'images': 0, 'bytes': 0.0}
             groups.append(g)
