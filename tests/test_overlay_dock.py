@@ -1,14 +1,18 @@
-"""The notes over the footage (a state change, a recovery, a sensor anomaly, a sensor finding) keep their places.
+"""The notes over the footage (a state change, a recovery, a sensor anomaly, a sensor finding) show all they hold and
+keep their places.
 
-board/index.html gives each note one slot of one fixed size (overlayDockGeometry), keeps every note in the slot it took
-while it shows (overlayDockAssign, overlayDockStep), fades a note in and out where it stands, and puts what does not fit
-behind "+N more". The first test drives those functions through many random timelines of 0 to 20 notes at many frame
-sizes, with seeks and speed changes, and checks the overlay's rules on every frame: every note that shows is reachable,
-the notes keep out of the middle third of the image and cover at most 30% of it, a note never moves or changes size
-while it shows, and no two notes share a slot. The second plays a built board's episode in headless Chrome at a phone's
-width and two desktop widths and measures the same rules on the drawn page, frame by frame. On the page before this
-dock, notes slid diagonally across the footage whenever one came or went, a remaining note slid into the place of one
-that left, and the notes covered up to 78% of the image."""
+board/index.html gives each note one slot (overlayDockGeometry), as tall as the episode's tallest card at the slot's
+width, in the black margins beside or above the image when there are any, else down one edge of the image, and in a
+band under the footage for the rest, so every note that can show has a slot. A note keeps its slot while it shows
+(overlayDockAssign, overlayDockStep) and fades in and out there. The first test drives those functions through many
+random timelines of 0 to 20 notes with text of any length, at many frame sizes with and without black bars, with
+seeks and speed changes, and checks on every frame that every note that shows has a slot holding all its text, that
+the margins are used before the image, that notes over the image keep out of its middle third and cover at most 30%
+of it, and that a note never moves while it shows. The second plays a built board's episode in headless Chrome at a
+phone's width and two desktop widths and checks the drawn page frame by frame: no note moves or overlaps another, none
+hides a line or cuts its text, and each label's every field is on screen while it runs. On the page before the dock,
+notes slid across the footage whenever one came or went and covered up to 78% of the image; on the first dock, a
+recovery card dropped its "did" line, a state change ended in an ellipsis, and cards waited behind "+N more"."""
 from __future__ import annotations
 
 import json
@@ -33,56 +37,72 @@ PROPERTIES = r"""
 const assert = require('assert');
 const {src, piece} = require(process.argv[1])(process.argv[2]);
 const consts = src.match(/^const OV_[^\n]*$/gm).join('\n');
-const api = new Function(consts + piece('overlayDockGeometry') + piece('overlayDockAssign') + piece('overlayDockStep')
-  + 'return {overlayDockGeometry, overlayDockAssign, overlayDockStep, OV_SHARE, OV_FADE_MS, OV_MIN_SHOW_S, OV_SLOT_H};')();
-const {overlayDockGeometry, overlayDockStep, OV_SHARE, OV_MIN_SHOW_S} = api;
+const api = new Function(consts + piece('overlayDockGrid') + piece('overlayDockGeometry') + piece('overlayDockAssign')
+  + piece('overlayDockStep') + 'return {overlayDockGeometry, overlayDockStep, OV_SHARE, OV_MIN_SHOW_S, OV_MIN_W, OV_MAX_W};')();
+const {overlayDockGeometry, overlayDockStep, OV_SHARE, OV_MIN_SHOW_S, OV_MIN_W, OV_MAX_W} = api;
 let seed = 7;
 const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
   x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
 const pick = a => a[Math.floor(rnd() * a.length)];
 const disjoint = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
-let frames = 0, overs = 0, bands = 0, mores = 0, holds = 0;
+const inside = (a, r) => a.x >= r.x - 1e-6 && a.y >= r.y - 1e-6 && a.x + a.w <= r.x + r.w + 1e-6 && a.y + a.h <= r.y + r.h + 1e-6;
+// a card's height at a width: a header line, then its text wrapped at about 6.5px a character, 16px a line
+const cardH = (len, w) => 30 + 16 * Math.ceil(len * 6.5 / Math.max(40, w - 24));
+let frames = 0, margins = 0, overs = 0, bands = 0, holds = 0, tall = 0;
 for (let trial = 0; trial < 600; trial++) {
-  // a frame: the drawn image somewhere in its cell, a top row of some height, a caption band or none, the band under it
-  const W = Math.round(280 + rnd() * 1700), H = Math.round(W / pick([16 / 9, 4 / 3, 1, 3 / 4, 9 / 16]));
-  const image = {l: Math.round(rnd() * 60), t: Math.round(rnd() * 30), w: W, h: H};
+  // a frame: the drawn image in a player that may be wider (black bars beside it) or taller (bars above and below)
+  const W = Math.round(280 + rnd() * 1500), H = Math.round(W / pick([16 / 9, 4 / 3, 1, 3 / 4, 9 / 16]));
+  const bars = pick(['none', 'none', 'side', 'top']);
+  const ml = bars === 'side' ? Math.round(rnd() * 420) : 0, mt = bars === 'top' ? Math.round(rnd() * 260) : 0;
+  const image = {l: ml, t: mt, w: W, h: H}, P = {r: 2 * ml + W, b: 2 * mt + H};
+  const mBottom = P.b - 78;
+  const ms = [{x: 12, y: 12, w: ml - 24, h: mBottom - 12}, {x: ml + W + 12, y: 12, w: ml - 24, h: mBottom - 12},
+    {x: 12, y: 12, w: P.r - 24, h: mt - 24}, {x: 12, y: mt + H + 12, w: P.r - 24, h: mBottom - mt - H - 12}]
+    .filter(m => m.w > 0 && m.h > 0);
   const top = image.t + 8 + Math.round(rnd() * 70);
   const bottom = image.t + H - 70 - (rnd() < .5 ? Math.round(rnd() * 0.3 * H) : 0);
   const reserved = rnd() * 0.12 * W * H;
-  const band = {x: 0, top: image.t + H + 6, w: W + 2 * image.l};
-  // the notes: 0 to 20 of them, some shorter than a glance, at random times, ranks and orders
+  const band = {x: 0, top: P.b + 6, w: P.r};
+  // the notes: 0 to 20 of them, some shorter than a glance, each with text from a few words to a paragraph
   const k = Math.floor(rnd() * 21);
   const notes = Array.from({length: k}, (_, i) => {
     const t0 = rnd() * 10, d = rnd() < .3 ? 0.02 + rnd() * 0.28 : 0.3 + rnd() * 4;
-    return {key: 'n' + i, t0, t1: t0 + d, rank: Math.floor(rnd() * 5)};
+    return {key: 'n' + i, t0, t1: t0 + d, rank: Math.floor(rnd() * 5), len: Math.round(20 + rnd() * (rnd() < .2 ? 400 : 120))};
   });
+  const heightAt = w => notes.reduce((m, x) => Math.max(m, cardH(x.len, w)), 70);
+  // a note may stay OV_MIN_SHOW_S past its label, so the most that can show at once counts that tail
   let most = 0;
-  for (const a of notes) most = Math.max(most, notes.filter(b => b.t0 <= a.t0 && a.t0 < b.t1).length);
-  const g = {image, top, bottom, reserved, side: rnd() < .5 ? 'left' : 'right', band, most};
+  for (const a of notes) most = Math.max(most, notes.filter(b => b.t0 <= a.t0 && a.t0 < b.t1 + OV_MIN_SHOW_S).length);
+  const g = {image, margins: ms, top, bottom, reserved, side: rnd() < .5 ? 'left' : 'right', band, most, heightAt};
   const geo = overlayDockGeometry(g);
-  // the slots: one size, apart, out of the middle third, within the image and the 30% budget, or in the band
   if (!most) { assert.equal(geo.mode, 'none'); continue; }
-  assert.notEqual(geo.mode, 'none', JSON.stringify(g));
-  assert(geo.slots.length >= 1);
+  // complete: a slot for every note that can show, each as tall as the episode's tallest card at its width
+  assert(geo.slots.length >= most, `${most} notes can show and only ${geo.slots.length} slots hold them`);
   for (const [i, a] of geo.slots.entries()) {
-    assert.equal(a.w, geo.slots[0].w); assert.equal(a.h, geo.slots[0].h);
+    assert(a.h >= heightAt(a.w), `a ${a.w}px slot is ${a.h}px tall and a card needs ${heightAt(a.w)}px`);
     for (const b of geo.slots.slice(i + 1)) assert(disjoint(a, b), 'two slots overlap');
   }
-  if (geo.mode === 'over') {
+  if (heightAt(240) > 140) tall++;
+  // the empty space first: while a margin holds a slot, nothing covers the image
+  const roomy = ms.some(m => m.w >= OV_MIN_W && m.h >= heightAt(Math.min(OV_MAX_W, m.w)));
+  const onImage = geo.slots.filter(a => !disjoint(a, {x: image.l, y: image.t, w: W, h: H}));
+  if (roomy) { assert.equal(onImage.length, 0, 'notes cover the image beside empty margins'); margins++; }
+  if (onImage.length) {
     overs++;
-    const area = geo.slots.reduce((s, a) => s + a.w * a.h, 0);
+    const area = onImage.reduce((s, a) => s + a.w * a.h, 0);
     assert(area + reserved <= OV_SHARE * W * H + 1, `notes cover ${((area + reserved) / W / H * 100).toFixed(1)}%`);
-    for (const a of geo.slots) {
+    for (const a of onImage) {
       assert(a.x >= image.l && a.x + a.w <= image.l + W && a.y >= top && a.y + a.h <= bottom + 1e-6, 'a slot leaves its room');
       assert(a.x + a.w <= image.l + W / 3 || a.x >= image.l + 2 * W / 3, 'a slot reaches the middle third');
     }
-  } else {
+  }
+  for (const a of geo.slots) {
+    if (onImage.includes(a) || ms.some(m => inside(a, m))) continue;
     bands++;
-    for (const a of geo.slots)
-      assert(a.x >= band.x && a.x + a.w <= band.x + band.w && a.y >= band.top && a.y + a.h <= band.top + geo.bandH);
+    assert(inside(a, {x: band.x, y: band.top, w: band.w, h: geo.bandH}), 'a slot is neither on the image, in a margin nor in the band');
   }
   // play it: 16ms frames at a speed that changes, with seeks forward and back
-  const placed = new Map(), n = geo.slots.length, rank = new Map(notes.map(x => [x.key, x.rank]));
+  const placed = new Map(), n = geo.slots.length;
   let t = 0, rate = 1;
   for (let step = 0; step < 900; step++) {
     if (rnd() < .01) t = rnd() * 11;
@@ -91,25 +111,22 @@ for (let trial = 0; trial < 600; trial++) {
     const before = new Map([...placed].map(([key, p]) => [key, p.slot]));
     const res = overlayDockStep(placed, showing, t, n);
     frames++;
-    if (res.more.length) mores++;
     holds += res.held.length;
-    // reachable: every note that shows has a slot or is listed in "+N more", which has a slot of its own
-    for (const {key} of showing)
-      assert(placed.has(key) || (res.more.includes(key) && res.moreSlot >= 0), `note ${key} shows nowhere at t=${t.toFixed(2)}`);
-    // exclusive: a slot holds one note or "+N more"
+    // every field of every note that shows is on screen: the note has a slot of its own that holds all its text,
+    // and nothing waits behind "+N more"
+    assert.equal(res.more.length, 0, `notes wait behind "+N more" at t=${t.toFixed(2)}`);
+    for (const {key} of showing) {
+      assert(placed.has(key), `note ${key} shows nowhere at t=${t.toFixed(2)}`);
+      const x = notes.find(y => y.key === key), sl = geo.slots[placed.get(key).slot];
+      assert(sl.h >= cardH(x.len, sl.w), `note ${key} is cut off in its slot`);
+    }
     const used = [...placed.values()].map(p => p.slot);
-    if (res.moreSlot >= 0) used.push(res.moreSlot);
     assert.equal(new Set(used).size, used.length, 'two notes share a slot');
     assert(used.every(s => s >= 0 && s < n));
     // stable: a note that showed a frame ago and still shows has the same slot, and only a note that left a slot fades
     for (const [key, p] of placed) if (before.has(key)) assert.equal(p.slot, before.get(key), `note ${key} moved`);
     for (const key of res.leaving) assert(before.has(key) && !placed.has(key));
     for (const key of res.entering) assert(!before.has(key) && placed.has(key));
-    // the notes that matter most show first: nothing listed in "+N more" outranks a note in a slot
-    if (res.more.length) {
-      const shownRanks = [...placed.keys()].filter(k => !res.held.includes(k)).map(k => rank.get(k));
-      for (const key of res.more) assert(shownRanks.every(r => r <= rank.get(key)), 'a lesser note took the slot');
-    }
     // timing: a note in a slot is a label running now, or one kept for OV_MIN_SHOW_S since it came
     for (const [key, p] of placed) {
       const x = notes.find(y => y.key === key);
@@ -118,13 +135,13 @@ for (let trial = 0; trial < 600; trial++) {
     t += 0.016 * rate;
   }
 }
-assert(overs > 100 && bands > 50 && mores > 100 && holds > 100, JSON.stringify({overs, bands, mores, holds}));
-console.log(JSON.stringify({frames, overs, bands, mores, holds}));
+assert(margins > 50 && overs > 50 && bands > 50 && holds > 100 && tall > 50, JSON.stringify({margins, overs, bands, holds, tall}));
+console.log(JSON.stringify({frames, margins, overs, bands, holds, tall}));
 """
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='no node')
-def test_notes_keep_their_slots_on_random_timelines_at_every_frame_size():
+def test_every_note_has_a_slot_that_holds_all_its_text_and_never_moves():
     subprocess.run(['node', '-e', PROPERTIES, str(HERE / 'page_functions.js'), str(SOURCE)], check=True)
 
 
@@ -238,10 +255,26 @@ const tick = () => {
       const s = getComputedStyle(el), r = el.getBoundingClientRect();
       const op = +s.opacity;
       if (s.display === 'none' || s.visibility === 'hidden' || op < 0.02 || r.width < 1 || r.height < 1) continue;
+      // the text a reader sees in a note, and whether any of it is hidden, clamped, cut or past the note's edge
+      let cut = '';
+      if (el.closest('.ov-dock')) {
+        if (el.scrollHeight > el.clientHeight + 1) cut = 'text runs past the bottom';
+        else for (const x of el.querySelectorAll('*')) {
+          if (x.closest('[aria-hidden="true"], svg, [visibility="hidden"]') || !(x.textContent || '').trim()) continue;
+          const xs = getComputedStyle(x), xr = x.getBoundingClientRect();
+          if (xs.display === 'none' || xs.visibility === 'hidden' || xr.height < 1) { cut = 'hides ' + x.textContent.trim(); break; }
+          if (x.scrollWidth > x.clientWidth + 1 && xs.overflowX === 'hidden') { cut = 'clips ' + x.textContent.trim(); break; }
+          if (xr.bottom > r.bottom + 1 || xr.right > r.right + 1) { cut = 'spills ' + x.textContent.trim(); break; }
+        }
+      }
       boxes.push({id: ids.get(el), cls: kinds.find(k => el.classList.contains(k)), x: r.left, y: r.top, w: r.width,
-                  h: r.height, op, over: s.position !== 'static', ghost: el.classList.contains('ov-ghost')});
+                  h: r.height, op, over: s.position !== 'static', ghost: el.classList.contains('ov-ghost'),
+                  text: (el.innerText || '').replace(/\s+/g, ' ').trim(), cut});
     }
-    window.__ov.push({t: v.currentTime, img, boxes, seeking: v.seeking});
+    // where a note may sit: the player, and the band under it while that shows
+    const be = document.getElementById('sensor-evidence-band'), br = be && !be.hidden && be.getBoundingClientRect();
+    const room = [cr, br].filter(r => r && r.height > 0).map(r => ({l: r.left, t: r.top, r: r.right, b: r.bottom}));
+    window.__ov.push({t: v.currentTime, img, boxes, room, seeking: v.seeking, rate: v.playbackRate});
   }
   if (!window.__ovStop) requestAnimationFrame(tick);
 };
@@ -295,16 +328,55 @@ def _play(browser: str, base: str, file: str, width: int, height: int) -> list[d
             close()
 
 
+# What each label of the busy board says, and a stretch of playback well inside the time it shows: every one of these
+# fields must be on screen, in a note a reader can see, on every frame of that stretch.
+FIELDS = [
+    (0.95, 1.45, ["plastic cup", "resting on the tabletop", "held in the left gripper"]),
+    (2.30, 2.85, ["lid", "tilted up on one side", "lifted off the cup"]),
+    (1.45, 3.75, ["The first grasp slips off the lid's rim.", "did", "The gripper regrasps the rim further in."]),
+    (3.95, 5.30, ["failed recovery", "The rim-manipulation attempt does not open the lid.", "how to fix",
+                  "Hold the cup body, secure the lid's edge and peel it until it separates."]),
+]
+
+
+def _missing(frames: list[dict]) -> list[str]:
+    """The fields of FIELDS not on screen on a frame of steady playback at normal speed within their stretch. A frame
+    just after a seek is skipped, as a note fades in over 160ms, and so is one played faster, where the page draws the
+    frame the video last presented and that can trail the clock the sampler reads."""
+    bad, prev, settled = [], None, -1.0
+    for f in frames:
+        t = f["t"]
+        if f["seeking"] or f["rate"] != 1 or prev is None or not 0 <= t - prev <= 0.2:
+            settled = t + 0.2
+        prev = t
+        if t < settled:
+            continue
+        seen = " ".join(b["text"] for b in f["boxes"] if not b["ghost"] and b["op"] >= 0.5 and b["text"])
+        for t0, t1, fields in FIELDS:
+            if t0 <= t <= t1:
+                bad += [f"t={t:.2f} {field!r} is not on screen" for field in fields if field not in seen]
+    return bad
+
+
 def _defects(frames: list[dict]) -> list[str]:
-    """The overlay's rules broken on the drawn frames: a note that moves or changes size while it shows, two boxes
-    that overlap (a note fading out under the one that takes its slot, in the same box, is a crossfade and allowed),
-    and boxes over the image that cover more than 30% of it or reach into its middle third."""
+    """The overlay's rules broken on the drawn frames: a note that moves or changes size while it shows, a note that
+    hides, clamps or cuts part of its text, a note outside the player and the band shown under it, a "+N more" that holds notes back, two boxes that overlap (a note fading
+    out under the one that takes its slot, in the same box, is a crossfade and allowed), and boxes over the image that
+    cover more than 30% of it or reach into its middle third."""
     bad, last = [], {}
     for f in frames:
         im, boxes = f["img"], f["boxes"]
+        for b in boxes:
+            if b["cls"] == "ov-more":
+                bad.append(f"t={f['t']:.2f} \"+N more\" holds notes back")
+            elif b["cut"] and not b["ghost"]:
+                bad.append(f"t={f['t']:.2f} {b['cls']} {b['cut'][:90]}")
         notes = [b for b in boxes if b["cls"] in ("state-toast", "recovery-overlay", "sensor-overlay",
                                                   "sensor-finding-card", "ov-more")]
         for b in notes:
+            if not b["ghost"] and not any(r["l"] - 1 <= b["x"] and b["x"] + b["w"] <= r["r"] + 1 and r["t"] - 1 <= b["y"]
+                                          and b["y"] + b["h"] <= r["b"] + 1 for r in f["room"]):
+                bad.append(f"t={f['t']:.2f} {b['cls']} sits outside the player and the band under it")
             p = last.get(b["id"])
             if p and max(abs(p[k] - b[k]) for k in ("x", "y", "w", "h")) > 0.5:
                 bad.append(f"t={f['t']:.2f} {b['cls']} moved or resized from {p} to "
@@ -338,7 +410,7 @@ def _defects(frames: list[dict]) -> list[str]:
 @pytest.mark.skipif(chrome() is None, reason=f"no Google Chrome or Chromium on this {platform.system()} machine")
 @pytest.mark.skipif(clips.tools.ffmpeg_or_none() is None, reason="no ffmpeg to make the clip")
 @pytest.mark.parametrize("width,height", [(390, 844), (1200, 900), (1440, 900)])
-def test_notes_on_a_playing_episode_never_move_overlap_or_crowd_the_footage(tmp_path, monkeypatch, width, height):
+def test_notes_on_a_playing_episode_show_every_field_and_never_move_overlap_or_crowd_the_footage(tmp_path, monkeypatch, width, height):
     board, file = busy_board(tmp_path, tmp_path / "clips")
     httpd, url = _serve(monkeypatch, board, tmp_path / "clips")
     try:
@@ -351,5 +423,5 @@ def test_notes_on_a_playing_episode_never_move_overlap_or_crowd_the_footage(tmp_
     notes = [sum(b["cls"] in ("state-toast", "recovery-overlay", "sensor-finding-card", "ov-more") for b in f["boxes"])
              for f in frames]
     assert max(notes) >= 3, max(notes)
-    bad = _defects(frames)
+    bad = _defects(frames) + _missing(frames)
     assert not bad, f"{len(bad)} defects at {width}px, the first:\n" + "\n".join(bad[:15])
