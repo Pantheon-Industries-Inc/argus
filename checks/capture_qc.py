@@ -726,10 +726,18 @@ def assess(feats: dict) -> dict:
     # ---- clocks (filtering.py:463-504, 1530-1541, 1774-1790)
     gap_min = float(extra["gap_min_s"])
 
-    def clock(values_s: np.ndarray, label: str, camera: str | None):
-        """Repeat-or-backwards events, gap events and metrics of one clock (seconds per frame)."""
+    def clock(values_s: np.ndarray, label: str, camera: str | None, start: float | None = None):
+        """Repeat-or-backwards events, gap events and metrics of one clock (seconds per frame). An event on a camera
+        clock that began before the main camera (start, the timeline's first moment) is placed at the start, where
+        the board can show and seek to it, and its evidence keeps the time it really had."""
         dup_ev, gap_ev = [], []
         values_s = np.asarray(values_s, dtype=np.float64)
+
+        def at(i: int) -> tuple[float, str]:
+            t = round(float(values_s[i]), 2)
+            if start is None or not np.isfinite(start) or t >= round(start, 2):
+                return t, ""
+            return round(start, 2), f" (at {t - start:.2f}s, before the main camera's first frame)"
         if not np.isfinite(values_s).all():
             return [], [], {"status": "not_assessed", "why": f"the {camera or 'state'} capture clock contains nonfinite values"}
         # Reject unrepresentable seconds before multiplying or casting them into the upstream int64 clock.
@@ -742,8 +750,9 @@ def assess(feats: dict) -> dict:
         dts = up._strict_timestamps(tns, label, reasons)
         if any(r.endswith("_non_monotonic_or_duplicate") for r in reasons):
             bad = np.flatnonzero(dts <= 0)
-            dup_ev.append(_ev(f"{len(bad)} frame times on the {camera or 'state'} clock repeat or go backwards",
-                              round(float(values_s[bad[0] + 1]), 2), camera))
+            t, before = at(int(bad[0]) + 1)
+            dup_ev.append(_ev(f"{len(bad)} frame times on the {camera or 'state'} clock repeat or go backwards{before}",
+                              t, camera))
         # Repeated stamps describe clock resolution, not zero-length capture intervals. Keep their events above
         # and compare positive intervals using the same upstream gap rule, retaining the original frame indices.
         positive = np.flatnonzero(dts > 0)
@@ -751,9 +760,10 @@ def assess(feats: dict) -> dict:
         idx = [int(positive[i]) for i in gm["gap_interval_indices"] if dts[positive[i]] >= gap_min]
         for i in idx[:5]:
             floor = f" and at least {gap_min * 1000:.0f} ms" if gap_min > 0 else ""
+            t, before = at(i)
             gap_ev.append(_ev(f"{dts[i] * 1000:.0f} ms between frames where the clock's median is "
                               f"{gm['median_dt_s'] * 1000:.1f} ms (rule: over {gm['gap_threshold_s'] * 1000:.1f} ms"
-                              f"{floor})", round(float(values_s[i]), 2), camera))
+                              f"{floor}){before}", t, camera))
         if len(idx) > 5:
             gap_ev[-1]["evidence"] += f"; {len(idx)} such gaps in total"
         mets = {"median_dt_ms": round(gm["median_dt_s"] * 1000, 2) if gm["median_dt_s"] is not None else None,
@@ -778,7 +788,8 @@ def assess(feats: dict) -> dict:
                 ct = recorded.get(v)
                 if ct is None:
                     continue
-                d2, g2, m2 = clock(ct[:cams[v]["n"]], f"native_camera_{v}", v)
+                d2, g2, m2 = clock(ct[:cams[v]["n"]], f"native_camera_{v}", v,
+                                   float(raw_anchor[0]) if len(raw_anchor) else None)
                 dup.extend(d2)
                 nev.extend(g2)
                 nm[v] = m2
