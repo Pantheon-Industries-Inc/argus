@@ -2387,8 +2387,9 @@ def drop_no_state(ctx: dict) -> None:
     ctx.pop("state_why", None)
 
 
-def state_layout(dims: int, rig: str, names: list[str] | None = None, *, value_roles=None) -> tuple[str, str | None]:
-    """Classify explicitly named physical roles and canonical axis order, without guessing from width.
+def seven_value_layout(dims: int, rig: str, names: list[str] | None = None, *, value_roles=None) -> tuple[str, str | None]:
+    """Classify explicitly named physical roles and canonical axis order, without guessing from width: seven values per
+    arm or gripper, as the prepared state holds them. A recorded state is read by arm_layout.
 
     This identifies layout only. Generic producers also require physical_state_layout's unit proof.
     """
@@ -2493,9 +2494,27 @@ def _absent_joint_names(names: list[str]) -> list[str]:
     return out
 
 
+def arm_layout(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None, int | None]:
+    """The one reading of a recorded state's layout from its width and value names, which the convert path
+    (with_absent_joints) and state_layout share, so a quote's note and a prepared episode never disagree: (kind, note,
+    five_joint), where five_joint is how many arms record five joints and a gripper (SO-100, SO-101, Koch), read as
+    joints with a held sixth joint (five_joint_arms), and None for every other layout, read by seven_value_layout."""
+    arms = five_joint_arms(dims, rig, names, value_roles)
+    if arms is not None:
+        return "joints", None, arms
+    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
+    return kind, note, None
+
+
+def state_layout(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None]:
+    """A recorded state's layout as a reader is told it before preparation (the data site's quote and board notes):
+    arm_layout's kind and note."""
+    return arm_layout(dims, rig, names, value_roles=value_roles)[:2]
+
+
 def five_joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
     """How many arms a teleop state holds when its own value names give five joints and then a gripper per arm (one or
-    two arms), read by state_layout's rule for six joints and a gripper once each arm's held sixth joint is in place;
+    two arms), read by seven_value_layout's rule for six joints and a gripper once each arm's held sixth joint is in place;
     None for any other layout, which keeps its own reading."""
     if rig != "teleop_arms" or dims not in (FIVE_JOINT_WIDTH, 2 * FIVE_JOINT_WIDTH) or not names \
             or len(names) != dims or len(set(map(str, names))) != dims:
@@ -2508,7 +2527,7 @@ def five_joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
         held[7 * g:7 * g + 5] = roles[6 * g:6 * g + 5]
         held[7 * g + 5] = "joint" if any(r == "joint" for r in roles[6 * g:6 * g + 5]) else None
         held[7 * g + 6] = roles[6 * g + 5]
-    if state_layout(len(padded), rig, padded, value_roles=held)[0] != "joints":
+    if seven_value_layout(len(padded), rig, padded, value_roles=held)[0] != "joints":
         return None
     return dims // FIVE_JOINT_WIDTH
 
@@ -2519,7 +2538,7 @@ def with_absent_joints(readings, names, roles, units, rig):
     joints has a reading and has no reading where none does, and takes the unit its arm's joints share. The record
     says which prepared columns were added, for the contract."""
     dims = readings.shape[1] if readings is not None and getattr(readings, "ndim", 0) == 2 else 0
-    arms = five_joint_arms(dims, rig, names, roles)
+    arms = arm_layout(dims, rig, names, value_roles=roles)[2]
     if arms is None:
         return None
     a = np.asarray(readings, dtype=np.float64)
@@ -2647,7 +2666,7 @@ def physical_state_layout(dims: int, rig: str, names=None, *, metadata=None, val
     rotation vectors converted to roll, pitch and yaw (rotation_vectors), whose names still say rx, ry and rz
     (rotation_names)."""
     names = rotation_names(names, conversion)
-    kind, note = state_layout(dims, rig, names, value_roles=value_roles)
+    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
     if kind == "none":
         return kind, note
     units = state_units(metadata or {}, unit_names(names, conversion), dims)
@@ -2687,7 +2706,7 @@ def rotation_vector_columns(dims: int, rig: str, names, roles=None) -> list[int]
     STATE_ROTATION_UNDECLARED_NOTE for it), else None."""
     if not names or len(names) != dims or dims not in (7, 14):
         return None
-    if state_layout(dims, rig, names, value_roles=roles)[1] != STATE_ROTATION_UNDECLARED_NOTE.format(names[3]):
+    if seven_value_layout(dims, rig, names, value_roles=roles)[1] != STATE_ROTATION_UNDECLARED_NOTE.format(names[3]):
         return None
     return [offset + i for offset in range(0, dims, 7) for i in range(3, 6)]
 
@@ -2759,7 +2778,7 @@ def _joint_columns(readings, names, roles, rig) -> list[int] | None:
     if readings is None or getattr(readings, "ndim", 0) != 2:
         return None
     dims = readings.shape[1]
-    if not names or len(names) != dims or state_layout(dims, rig, names, value_roles=roles)[0] != "joints":
+    if not names or len(names) != dims or seven_value_layout(dims, rig, names, value_roles=roles)[0] != "joints":
         return None
     return [offset + i for offset in range(0, dims, 7) for i in range(6)]
 
@@ -4632,7 +4651,7 @@ def video_views_episode(ep: Path, files: dict, rig: str, dataset: str, extra: di
     if held:
         ctx["placeholder_frames"] = held
     if state is not None:
-        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or state_layout(
+        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or seven_value_layout(
             state.shape[1], rig, state_names, value_roles=ctx.get("state_value_roles"))[0]
         if state.shape[1] in (JOINT_DIMS, 2 * JOINT_DIMS) and "state_identities" not in ctx:
             record_state_identity(ctx, (ctx.get("source") or {}).get("state"), state_names, state.shape[1])
@@ -9676,13 +9695,13 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
         side = side_of(name) if len(arms) > 1 else None
         return next((k for k in signals if H5_ACTION_NAME.search(own(k)) and np.shape(signals[k]) == shape
                      and (side is None or side_of(k) == side)
-                     and qualify(k)[0] == state_layout(shape[1], rig, meta.get(name, {}).get("names"))[0]
+                     and qualify(k)[0] == seven_value_layout(shape[1], rig, meta.get(name, {}).get("names"))[0]
                      and (meta.get(k) or {}).get("aligned_by") not in (COARSE_CLOCK, ALIGNED_CAMERA)
                      and not (meta.get(k) or {}).get("clock_problem")
                      and filled(np.asarray(signals[k], dtype=np.float64),
-                                state_layout(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
+                                seven_value_layout(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
     combined_names = [value for _, _, names in arms for value in names]
-    if state_layout(len(combined_names), rig, combined_names)[0] == "none":
+    if seven_value_layout(len(combined_names), rig, combined_names)[0] == "none":
         return None, None, None, None, StateNote(
             "Recorded state groups do not share one supported physical layout; original values remain signals.", "layout")
     acts = [command(name, a.shape) for name, a, _ in arms]
@@ -9690,7 +9709,7 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     if identity_ctx is not None:
         record_state_groups(identity_ctx, [(source_claims[name], nm, a.shape[1]) for name, a, nm in arms])
         from prepare.state_contract import declared_contract, source_action_semantics
-        kind = state_layout(len(combined_names), rig, combined_names)[0]
+        kind = seven_value_layout(len(combined_names), rig, combined_names)[0]
         command = None
         if all(acts):
             action_names = [value for key in acts for value in meta[key]["names"]]
@@ -9707,7 +9726,7 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     action = None
     if all(acts):
         action = np.concatenate([
-            filled(qualify(k)[2], state_layout(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
+            filled(qualify(k)[2], seven_value_layout(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
             axis=1)
         for k in acts:
             signals.pop(k)
@@ -11379,7 +11398,7 @@ def compose_mcap_arms(streams: dict, q: np.ndarray, clock: str) -> dict:
                 continue
             names = (parts[0]["names"] + (parts[1]["names"] or [_topic(streams, grip)])) \
                 if parts[0]["names"] else None
-            if state_layout(7, "teleop_arms", names)[0] != "joints":
+            if seven_value_layout(7, "teleop_arms", names)[0] != "joints":
                 continue
             components = {_topic(streams, key): streams[key].get("fields") or
                           {streams[key]["field"]} for key in [arm, grip]}
@@ -11497,7 +11516,7 @@ def _sides(streams: dict, role: bool) -> dict:
         names = streams[t].get("names")
         # only a set whose names state_layout reads as six joints and a gripper is an arm (never a hand of 7 joints)
         if named[t] is None and streams[t]["pos"].shape[1] == JOINT_DIMS and names \
-                and state_layout(JOINT_DIMS, "teleop_arms", names)[0] == "joints":
+                and seven_value_layout(JOINT_DIMS, "teleop_arms", names)[0] == "joints":
             said = {side_of(str(n)) for n in names}
             named[t] = said.pop() if len(said) == 1 else None
     pair = lambda by: {"left", "right"} <= {by[t] for t in keys if streams[t]["pos"].shape[1] == JOINT_DIMS}
@@ -11509,7 +11528,7 @@ def _arm_rank(streams: dict, key: str) -> tuple:
     # over an unnamed one, and the one with the most readings, never the first label
     s = streams[key]
     dims, names = s["pos"].shape[1], s.get("names")
-    fits = names is not None and state_layout(dims, "teleop_arms", names)[0] == "joints"
+    fits = names is not None and seven_value_layout(dims, "teleop_arms", names)[0] == "joints"
     return dims != JOINT_DIMS, -dims, _topic(streams, key), not fits, names is None, -len(s["t"]), key
 
 

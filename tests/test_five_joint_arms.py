@@ -126,6 +126,34 @@ def test_a_contract_with_no_held_joint_is_read_as_it_is():
     assert f.recorded_context(ctx) is ctx
 
 
+SO100_TWO_ARMS = [f"{side}_{name}" for side in ("left", "right") for name in
+                  ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")]
+
+
+@pytest.mark.parametrize("names,arms", [(SO101, 1), (KOCH, 1), (SO100_TWO_ARMS, 2), (ALOHA, None)])
+def test_state_layout_reads_the_arm_as_convert_does(tmp_path, names, arms):
+    """The data site writes a quote's checks note and the board header note from state_layout before any episode is
+    prepared, and it said "Kinematic checks unavailable: the recorded state has 6 values per frame" for an SO-101 that
+    convert then read as joints. Both now take the layout from arm_layout: SO-101, Koch and a two-arm SO-100 read as
+    joints with no note, ALOHA's two arms of six joints and a gripper as before, and a prepared episode reads the same."""
+    assert f.state_layout(len(names), "teleop_arms", names) == ("joints", None)
+    assert f.arm_layout(len(names), "teleop_arms", names)[2] == arms
+    if arms is None:
+        return
+    # the seven-value rule alone still refuses the recorded width, so only the shared reading admits it
+    assert f.seven_value_layout(len(names), "teleop_arms", names)[0] == "none"
+    rows = _arm_rows(30, arms, np.random.default_rng(3))
+    _, e = _prepared(tmp_path, names, rows)
+    assert e["context"]["state_kind"] == "joints"
+
+
+def test_state_layout_still_explains_what_it_cannot_read():
+    for names in (["x", "y", "z", "roll", "pitch", "yaw"], [f"joint{i}" for i in range(1, 7)], None):
+        kind, note = f.state_layout(6, "teleop_arms", names)
+        assert kind == "none" and note and note.startswith("Kinematic checks unavailable"), names
+    assert f.state_layout(6, "handheld_gripper", SO101)[0] == "none"
+
+
 def test_other_layouts_keep_their_own_reading():
     assert f.five_joint_arms(14, "teleop_arms", ALOHA) is None
     assert f.state_layout(14, "teleop_arms", ALOHA)[0] == "joints"
