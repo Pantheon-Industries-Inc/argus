@@ -257,7 +257,7 @@ def test_review_native_dictionary_retires_only_verified_unpaid_key(tmp_path, mon
         body = json.loads(req.data)
         key = req.get_header('Authorization').split()[-1]
         requests.append((key, body))
-        assert body['model'] == 'openai/gpt-6-sol'
+        assert body['model'] == 'openai/gpt-6.2-sol'
         if key == 'sk-or-empty':
             raise urllib.error.HTTPError(req.full_url, status, 'Rejected', {}, io.BytesIO(b'{}'))
         assert key == 'sk-or-funded'

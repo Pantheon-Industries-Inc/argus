@@ -81,13 +81,14 @@ def _no_board(monkeypatch, real):
 
 
 def test_a_review_never_charges_past_its_cap_for_grouping(tmp_path, monkeypatch):
-    # labelling a part holds about $1.49 until billed (its selection round and its final call at their output limits),
-    # so the cap must cover that; the second part bills close to its holds ($1.30), which leaves about $0.19, and a
-    # grouping call may cost up to about $0.21 (this one bills $0.20). Before, grouping asked anyway, under its own $5.
-    rc, calls, charges, job = _review(tmp_path, monkeypatch, 1.50, 0.20, second_part=(.55, .75))
+    # at the default model's prices, labelling a part holds about $1.19 until billed (its selection round and its final
+    # call at their output limits), so the cap must cover that; the second part bills close to its holds ($1.04), which
+    # leaves about $0.15, and a grouping call may cost up to about $0.17 (this one bills $0.16). Before, grouping asked
+    # anyway, under its own $5.
+    rc, calls, charges, job = _review(tmp_path, monkeypatch, 1.20, 0.16, second_part=(.44, .60))
     assert calls.count("final") == 2
     assert "grouping" not in calls
-    assert sum(charges) <= 1.50
+    assert sum(charges) <= 1.20
     stitched = json.loads((job / "run_final" / "out" / "episode_take.json").read_text())
     # the issues stay as the parts reported them, and the record says why
     assert len(stitched["labels"]["data_issues"]) == 2
