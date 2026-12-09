@@ -28,8 +28,8 @@ def install(monkeypatch, calls, cards):
             return cards()
         content = json.loads(request.data)['messages'][0]['content']
         if kind == 'selection':
-            first = next(p['text'] for p in content if p.get('text', '').startswith('Inspect additional recorded evidence'))
-            page = json.loads(first.split('FIELD INVENTORY\n', 1)[1])
+            inventory = next(p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n'))
+            page = json.loads(inventory.split('\n', 1)[1])
             fields = [f for f in page['fields'] if f['kind'] == 'numeric']
             answer = {'requests': [] if calls.count('selection') > 1 else
                       [{'field_id': f['id'], 'mode': 'samples'} for f in fields[:2]]}

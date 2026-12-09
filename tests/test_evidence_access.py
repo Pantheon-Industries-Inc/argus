@@ -587,14 +587,14 @@ def test_harness_uses_requested_evidence_in_final_annotation_and_accounts_for_co
     from label import sensor_cards
     cards = []
     def provider(content, model, reasoning, api_key, max_tokens, timeout, **options):
-        selections = [p['text'] for p in content if p.get('type') == 'text' and '\nFIELD INVENTORY\n' in p['text']]
+        selections = [p['text'] for p in content if p.get('type') == 'text' and p['text'].startswith('FIELD INVENTORY\n')]
         receipts = [json.loads(p['text'].split('\n', 1)[1]) for p in content
                     if p.get('type') == 'text' and p.get('text', '').startswith('INSPECTED EVIDENCE\n')]
         if content[0].get('text', '').startswith(sensor_cards.PROMPT):
             cards.append(json.loads(content[0]['text'].split('\nRECORDING\n', 1)[1]))
             text = {'cards': [{'finding': 0, 'headline': 'Force rises', 'detail': 'The recorded force rises across the clip.'}]}
         elif selections:
-            page = json.loads(selections[-1].split('\nFIELD INVENTORY\n')[1])
+            page = json.loads(selections[-1].split('\n', 1)[1])
             field = next(f for f in page['fields'] if f['name'] == 'force')
             camera = next(f for f in page['fields'] if f['kind'] == 'image')
             text = {'requests': [] if receipts else [{'field_id': field['id'], 'mode': 'samples'},

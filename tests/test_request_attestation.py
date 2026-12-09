@@ -31,8 +31,8 @@ def paid_episode(tmp_path, monkeypatch, saved_inspection=None, **extra):
             return response('{"cards": []}')
         if kind == 'selection':
             content = json.loads(request.data)['messages'][0]['content']
-            first = next(p['text'] for p in content if p.get('text', '').startswith('Inspect additional recorded evidence'))
-            page = json.loads(first.split('FIELD INVENTORY\n', 1)[1])
+            inventory = next(p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n'))
+            page = json.loads(inventory.split('\n', 1)[1])
             fields = [f for f in page['fields'] if f['kind'] == 'numeric']
             answer = {'requests': [{'field_id': f['id'], 'mode': 'samples'} for f in fields[:2]]}
             if calls.count('selection') > 1:

@@ -572,8 +572,7 @@ def test_known_rate_inspection_uses_the_funded_batch_cap(tmp_path, monkeypatch, 
     request = harness.me.build_request(ep, model=harness.DEFAULT_MODEL, reasoning='medium', cell_w=128,
                                        inspect_evidence=True)
     access = request['evidence_access']
-    selection = access.selection_content(request['content']) + [{'type': 'text', 'text': ea.SELECTION +
-                 '\nFIELD INVENTORY\n' + ea.packed(access.page())}]
+    selection = ea.selection_request(access, request['content'], [])
     assert harness.final_cost_bound(selection, ea.selection_tokens('medium')) > ea.MAX_SELECTION_COST
     sent = []
     def provider(request, timeout):

@@ -2020,6 +2020,23 @@ def final_content(content, image_bytes, access, doc, extra, *, image_limit, imag
             '\n'.join(part['text'] for part in addition if part.get('type') == 'text'))
 
 
+CACHE_BREAKPOINT = {'type': 'ephemeral'}
+
+
+def selection_request(access, base_content, extra):
+    """One selection round's content parts. The provider caches a prompt only up to a cache breakpoint, and before
+    this every round began with the episode's own context, so no selection prompt was ever read from the cache (0
+    cached tokens over 148 calls). The fixed SELECTION instructions now come first with a breakpoint, so every episode
+    after the first reads them from the cache. The episode's context, frames and field inventory follow, and the
+    inventory carries a second breakpoint: round 2 repeats round 1's content and appends what round 1 inspected
+    (extra), so it reads all of round 1 from the cache instead of paying for it again. harness.call_model keeps the
+    breakpoints for OpenRouter and drops them for a direct OpenAI call, which caches a repeated prefix itself."""
+    return ([{'type': 'text', 'text': SELECTION, 'cache_control': CACHE_BREAKPOINT}]
+            + access.selection_content(base_content)
+            + [{'type': 'text', 'text': 'FIELD INVENTORY\n' + packed(access.page()), 'cache_control': CACHE_BREAKPOINT}]
+            + extra)
+
+
 def discover(access, base_content, call, cache_path, *, rounds=2, reserve_cost=0.0,
              reserve_dispatch=None, settle_dispatch=None, force_refresh=False,
              image_limit=500, image_bytes_limit=16_000_000, refresh_id=None, ledger_managed=False):
@@ -2089,7 +2106,7 @@ def discover(access, base_content, call, cache_path, *, rounds=2, reserve_cost=0
         doc['limitations'].append(INSPECTION_OFF)
     # Large inventories remain accessible through metadata inspection; do not silently drop their descriptors.
     for index in range(min(rounds, 2)):
-        content = access.selection_content(base_content) + [{'type': 'text', 'text': SELECTION + '\nFIELD INVENTORY\n' + packed(access.page())}] + extra
+        content = selection_request(access, base_content, extra)
         images = [part for part in content if part.get('type') == 'image_url']
         image_bytes = sum(len(base64.b64decode(p['image_url']['url'].split(',', 1)[1])) for p in images)
         if len(images) > image_limit or image_bytes > image_bytes_limit:
