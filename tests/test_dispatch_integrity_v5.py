@@ -56,6 +56,8 @@ def test_run_fractional_cent_cap_reaches_real_harness_without_rounding(tmp_path,
     assert sent == []
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_received_unparsed_reply_is_not_replayed_and_force_keeps_original(tmp_path, monkeypatch):
     ep = recording(tmp_path, np.arange(12) / 30)
     sent = []
@@ -176,6 +178,8 @@ def test_interrupt_cancels_queued_episodes_and_retains_inflight_reply(tmp_path, 
     assert output_spend(tmp_path / 'out') == pytest.approx(.006)
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_unexpected_binding_failure_retains_reparseable_received_response(tmp_path, monkeypatch):
     from label import reparse
     ep = recording(tmp_path, np.arange(12) / 30)

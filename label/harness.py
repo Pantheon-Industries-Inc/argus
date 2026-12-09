@@ -345,11 +345,16 @@ def _retry_after(headers, attempt: int) -> float:
 # bytes (client_timeout, recorded as no_reply_kind client_timeout and never as the provider's failure), is sent again
 # automatically, up to AUTO_RESENDS more times per unit, after AUTO_RESEND_DELAYS_S.
 # Each attempt that may have been billed keeps its charge in the unit's billing history and against the cap, as an
-# explicit --retry-received does; past the bound only --retry-received sends it again. A reply the model wrote that
-# does not parse, a reply cut at the output limit and a complete annotation are never resent automatically. A reply
-# whose only gap is a face issue without its times is resent within the same bound, since the face blur needs them
-# and a second sample of the same request usually gives them (label/completeness.py face_gaps).
+# explicit --retry-received does; past the bound only --retry-received sends it again. A reply cut at the output limit
+# and a complete annotation are never resent automatically. A reply whose only gap is a face issue without its times
+# is resent within the same bound, since the face blur needs them and a second sample of the same request usually
+# gives them (label/completeness.py face_gaps). Any other reply the model wrote that does not parse or lacks work its
+# request asked for is resent once (MODEL_REPLY_RESENDS), with what was wrong with it appended to the request
+# (resend_note): on staging, GPT-6.2 Sol left the timeline of 3 of 7 episodes of one dataset empty and wrote a full
+# one for the other 4, so a second ask usually gives the missing work. The resend is our cost, held against the same
+# spend cap; the customer pays for labelled episodes only.
 AUTO_RESENDS = 2
+MODEL_REPLY_RESENDS = 1
 AUTO_RESEND_DELAYS_S = (30.0, 120.0)
 
 
@@ -409,17 +414,45 @@ def dispatched_attempts(record: dict) -> int:
 def auto_resend(record: dict) -> str | None:
     """Why to send this unit again, while it has been sent at most AUTO_RESENDS times, or None: a provider failure,
     a connection our client found dead, or a reply whose only gap is a face issue without its times
-    (label/completeness.py face_gaps), each named as what it was."""
+    (label/completeness.py face_gaps), each named as what it was. Any other reply the model wrote that is not a usable
+    annotation is sent again while it has been sent at most MODEL_REPLY_RESENDS times (resend_note)."""
     failure = provider_failure(record)
     ours = None if failure else client_timeout(record)
     why = f'provider failure: {failure}' if failure else f'our client closed a dead connection: {ours}' if ours else None
+    bound = AUTO_RESENDS
     if why is None and isinstance(record, dict) and not record.get('dry_run') and record.get('response') is not None \
             and not reply_truncated(record):
         from label.completeness import FACE_GAP
         problems = annotation_problems(record)
         if problems and all(p.endswith(FACE_GAP) for p in problems):
             why = f'the reply reports a face without its times ({problems[0]})'
-    return why if why and dispatched_attempts(record) <= AUTO_RESENDS else None
+        elif problems:
+            why = f'the reply is not a usable annotation ({problems[0]})'
+            bound = min(AUTO_RESENDS, MODEL_REPLY_RESENDS)
+    return why if why and dispatched_attempts(record) <= bound else None
+
+
+def resend_limit(why: str) -> int:
+    """How many automatic resends the reason auto_resend gave allows."""
+    return min(AUTO_RESENDS, MODEL_REPLY_RESENDS) if why.startswith('the reply is not a usable annotation') \
+        else AUTO_RESENDS
+
+
+def resend_note(record: dict) -> str | None:
+    """The text a resend appends to its request about the reply it replaces, or None: what was wrong with a reply the
+    model wrote (annotation_problems), never a provider failure, a dead connection or a reply cut at the output
+    limit, whose text the model never finished."""
+    if not isinstance(record, dict) or record.get('dry_run') or record.get('response') is None \
+            or reply_truncated(record) or provider_failure(record) or client_timeout(record):
+        return None
+    problems = annotation_problems(record)
+    if not problems:
+        return None
+    timeline = any('timeline' in p for p in problems)
+    return ('An earlier reply to this request could not be used: ' + '; '.join(problems)[:800] + '. Answer the '
+            'whole request again as one JSON object in the output format.'
+            + (' The timeline is never empty: cover every sampled instant with a timed step, an idle step where '
+               'nothing of the task is seen.' if timeline else ''))
 
 
 def reply_error(resp: dict) -> str | None:
@@ -616,7 +649,7 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
                   settle_final=None,
                   sample_fps=None, task_mode=None, dataset_note=None, require_known_pricing=False,
                   inspection_refresh_id=None, inspection=None, allow_unverified_fees=False, imu=None,
-                  depth_pictures=None) -> dict:
+                  depth_pictures=None, retry_note=None) -> dict:
     context = json.loads((Path(ep_dir) / 'context.json').read_text())
     resolved = policy.resolve(context, model=model, reasoning=reasoning, sample_fps=sample_fps,
                               task_mode=task_mode, dataset_note=dataset_note, inspection=inspection,
@@ -707,7 +740,7 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
                             reserve_final=reserve_final, reserve_selection=reserve_selection,
                             settle_selection=settle_selection, settle_final=settle_final, force_refresh=force_refresh,
                             require_known_pricing=require_known_pricing, inspection_refresh_id=inspection_refresh_id,
-                            pricing_quote=pricing_quote)
+                            pricing_quote=pricing_quote, retry_note=retry_note)
 
 
 @lru_cache(maxsize=128)
@@ -885,10 +918,12 @@ def annotation_record(out_dir: Path, name: str):
         index = invoice.get('final_attempt_index', 0)
         if type(index) is not int or index < 0:
             raise ValueError('saved final attempt index is invalid')
-        if invoice.get('final_dispatch_outcome') == 'not dispatched':
+        # a stitched recording's ledger carries each part's invoices (label/pieces.py _carry_part_billing); a part's
+        # earlier send is billing only, never the recording's reply
+        if invoice.get('final_dispatch_outcome') == 'not dispatched' or 'part' in invoice:
             continue
         if selected is None or index > selected[1].get('final_attempt_index', 0):
-            prefix = ('failed_' if invoice.get('finish_reason') == 'length' else
+            prefix =('failed_' if invoice.get('finish_reason') == 'length' else
                       'noreply_' if invoice.get('final_dispatch_outcome') in ('claimed', 'unverified') else '')
             selected = (Path(out_dir) / (prefix + name),
                         {'episode_dir': latest[1].get('episode_dir'), **copy.deepcopy(invoice),
@@ -1528,6 +1563,50 @@ def reply_truncated(record: dict) -> bool:
     return record.get('finish_reason') == 'length'
 
 
+IDLE_ACTION = 'no observable task action'
+
+
+def derive_idle_timeline(labels: dict, request: dict) -> None:
+    """A reply that saw no task work at all may say so with an empty timeline instead of one idle step: on staging,
+    GPT-6.2 Sol labelled 7 recordings of one dataset whose cameras show only a seated person, and wrote one idle step
+    over the clip for 4 of them and "timeline": [] for the other 3, each time reporting a data issue over the whole
+    clip that no robot work is visible. Such a reply is read as that one idle step over the sent span, marked
+    derived_from empty_timeline, so it counts as the annotation it is. Only when the reply holds no task, key event,
+    operator mistake or recovery, and one of its data issues other than a face covers every sampled instant, by its
+    times or, untimed, as an observability_loss over the whole recording (3 more such replies on a rerun): a reply
+    that merely omits
+    its timeline stays incomplete, and the run asks again (auto_resend). Running this again on its output changes
+    nothing."""
+    from label.completeness import face_category, sampled_instants
+    if labels.get('timeline') != [] or any(labels.get(k) for k in ('tasks', 'key_events', 'operator_mistakes',
+                                                                   'recovery')):
+        return
+    instants = sampled_instants(request)
+    if not instants:
+        return
+    first, last = instants[0], instants[-1]
+
+    def spans_clip(row):
+        # a face seen over the clip says nothing about whether task work was seen
+        if not isinstance(row, dict) or face_category(row.get('category')):
+            return False
+        t_s, end_s = row.get('t_s'), row.get('end_s')
+        if t_s is None and end_s is None:
+            # an issue with no times means the whole recording; only the output format's own tag for losing sight of
+            # the work says the task was not seen (an untimed missing task text says nothing of the footage)
+            return row.get('category') == 'observability_loss' and isinstance(row.get('issue'), str) \
+                and bool(row['issue'].strip())
+        return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (t_s, end_s)) \
+            and t_s <= first + 1e-6 and end_s >= last - 0.05 and isinstance(row.get('issue'), str) and row['issue'].strip()
+    issue = next((row for row in labels.get('data_issues') or [] if spans_clip(row)), None)
+    if issue is None:
+        return
+    labels['timeline'] = [{'start_s': first, 'end_s': last, 'arm': None, 'action': IDLE_ACTION, 'object': None,
+                           'destination': None, 'spatial_relation': None, 'contribution': 'idle', 'progress': 0.0,
+                           'notes': f"The reply's timeline was empty; it reports over the whole clip: {issue['issue']}",
+                           'derived_from': 'empty_timeline'}]
+
+
 def read_reply(text: str, request: dict) -> tuple[dict, bool]:
     """A model's reply as labels, judged against the request it answers: parse_response, then whether it holds the
     work the request asked for (label/completeness.py). A reply that parses but lacks some of that work keeps its
@@ -1543,6 +1622,7 @@ def read_reply(text: str, request: dict) -> tuple[dict, bool]:
                                    instruction=isinstance(given, str) and bool(given.strip()),
                                    task_prompts=request.get('task_prompts') or 0)
     if ok:
+        derive_idle_timeline(labels, request)
         from label.completeness import annotation_gaps
         gaps = annotation_gaps(labels, request)
         if gaps:
@@ -1723,8 +1803,10 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
                      reasoning: str, api_key: str, max_tokens: int, timeout: int, dry_run: bool = False,
                      prompt_text: str = "", evidence_access=None, reserve_final=None,
                      reserve_selection=None, settle_selection=None, settle_final=None, force_refresh=False,
-                     require_known_pricing=False, inspection_refresh_id=None, pricing_quote=None) -> dict:
-    """Send one request (or, in a dry run, record exactly what would be sent) and write the result."""
+                     require_known_pricing=False, inspection_refresh_id=None, pricing_quote=None,
+                     retry_note=None) -> dict:
+    """Send one request (or, in a dry run, record exactly what would be sent) and write the result. retry_note, when
+    given, is appended to the request as its last text (resend_note) and kept in config.retry_note."""
     fields = {**fields, **(_billing_fields(out_path) if 'final_cost_history' not in fields else {})}
     def verify_inputs():
         saved = fields.get('input_identity')
@@ -1909,6 +1991,10 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
             result['request']['final_cost_floor_usd'] = final_cost_bound([], max_tokens, model=model)
         write_atomic(out_path, result)
         return result
+    if retry_note:
+        # after every cached part, so the resend still reads the first request's prompt cache
+        content = [*content, {'type': 'text', 'text': retry_note}]
+        fields['config']['retry_note'] = retry_note
     bound = final_cost_bound(content, max_tokens, model=model, require_known_pricing=require_known_pricing,
                              **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}))
     claim_path = Path(out_path).with_name(f'noreply_{Path(out_path).name}')
@@ -2001,7 +2087,8 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
         write_atomic(Path(out_path).with_name(f"failed_{Path(out_path).name}"), failed)
         claim_path.unlink(missing_ok=True)
         raise Truncated(f"response truncated (finish_reason=length) at max_tokens={max_tokens}", episode_cost(failed))
-    # an unparseable or incomplete reply is recorded as it came, never repaired or resent automatically
+    # an unparseable or incomplete reply is recorded as it came; the run sends it again once with what was wrong
+    # (auto_resend, resend_note)
     labels, parse_ok = read_reply(text, fields)
     failure = reply_error(resp)
     if failure is not None:
@@ -2414,7 +2501,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                 unverified[ep.name] = ('saved paid reply needs reparse or explicit '
                                        f'--retry-received {ep.name}'
                                        + (f'; sent {dispatched_attempts(record)} times' if provider_failure(record)
-                                          else '; a reply the model wrote is never resent automatically'))
+                                          else '; a reply the model wrote is resent automatically at most once'))
                 return True
         record = records[0][1]
         if dry:
@@ -2451,7 +2538,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     todo = [ep for ep in episodes if not is_done(ep)]
     for name, (why, sent) in sorted(auto_resent.items()):
         print(f'RESEND {name}: sent {sent} time{"s" if sent != 1 else ""}, {why}; sending it again '
-              f'(automatic, at most {AUTO_RESENDS + 1} sends)', file=sys.stderr, flush=True)
+              f'(automatic, at most {resend_limit(why) + 1} sends)', file=sys.stderr, flush=True)
     # a marker says what this run found; one left by an earlier run for a unit now current would say it twice
     for name in {ep.name for ep in episodes} - set(stale) - set(unverified):
         (out_dir / f"stale_{name}.json").unlink(missing_ok=True)
@@ -2554,8 +2641,10 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                 return ('credit', ep, str(e))
             if key is None:
                 return ("fail", ep, "all keys retired (out of credit)")
+            saved = None if dry else billing_record(out_dir, out_for(ep).name)
             try:
                 r = label_episode(ep, out_for(ep), api_key=key, reserve_final=reserve_final,
+                                  retry_note=resend_note(saved[1]) if saved is not None else None,
                                   reserve_selection=reserve_selection, settle_selection=settle_selection,
                                   settle_final=settle_final,
                                   force_refresh=force, inspection_refresh_id=inspection_refresh_id,
@@ -2622,7 +2711,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                 if not why:
                     break
                 print(f'RESEND {ep.name}: sent {dispatched_attempts(saved[1])} times, {why}; sending it again in '
-                      f'{delay:g}s (automatic, at most {AUTO_RESENDS + 1} sends)', file=sys.stderr, flush=True)
+                      f'{delay:g}s (automatic, at most {resend_limit(why) + 1} sends)', file=sys.stderr, flush=True)
                 if stopping.wait(delay):
                     break
                 # a reply cut off in transit (eg IncompleteRead) was still finished and billed by OpenRouter: count

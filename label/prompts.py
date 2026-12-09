@@ -230,7 +230,9 @@ Rules:
   climbing back to where it had been.
 - Times in start_s/end_s must be drawn from the frame timestamps you
   were given (interpolate between them if needed).
-- Cover the whole episode with no large unexplained gaps.
+- Cover the whole episode with no large unexplained gaps. The timeline is never empty: where nothing
+  of the task is seen (the cameras miss the work, or nothing happens), that stretch is one idle step
+  whose action says what is seen.
 - key_events is the SHORT list of moments a human would mark to judge
   progress on THIS task, at the granularity that matters for it, not the
   dense per-action list. Cup stacking -> each cup picked and each cup
@@ -599,7 +601,9 @@ Rules:
   progress is only climbing back to where it had been.
 - Times in start_s/end_s must be drawn from the frame timestamps you
   were given (interpolate between them if needed).
-- Cover the whole episode with no large unexplained gaps.
+- Cover the whole episode with no large unexplained gaps. The timeline is never empty: where nothing
+  of the task is seen (the cameras miss the work, or nothing happens), that stretch is one idle step
+  whose action says what is seen.
 - key_events is the SHORT list of moments a human would mark to judge
   progress within each activity in tasks, at the granularity that matters for it, not the
   dense per-action list. Cup stacking -> each cup picked and each cup

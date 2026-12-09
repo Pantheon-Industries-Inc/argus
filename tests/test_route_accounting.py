@@ -662,6 +662,8 @@ def test_successful_final_retains_routing_invoice_and_width(tmp_path, monkeypatc
     assert label_spend_complete(job) is complete
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 @pytest.mark.parametrize('final_reply', ['truncated', 'unparseable', 'key_exhausted'])
 def test_final_retry_reuses_paid_route_receipt(tmp_path, monkeypatch, final_reply):
     ep = observed_packed_episode(tmp_path)
