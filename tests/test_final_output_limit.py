@@ -147,3 +147,24 @@ def test_the_first_limit_is_set_per_evidence_kind():
     # a unit cut off before is sent at the full limit, whatever its kind
     cut_off = {'final_cost_history': [{'finish_reason': 'length'}]}
     assert harness.final_output_limit(64000, 'high', cut_off, 'touch') == 64_000
+
+
+def test_an_ego_part_first_asks_for_room_for_every_instant_it_covers():
+    """An Egocentric-10K part of 204s (408 instants at ego's 0.5s sampling) wrote 42,550 output tokens from GPT-6.1 Sol
+    at high effort. The flat first limit of 24,000 cut every such part off and sent it twice, so each ego part was paid
+    and waited for twice. Its first limit now covers what the part writes, and other rigs keep the flat limit."""
+    def fields(rig, instants):
+        return {'annotation_policy': {'rig': rig}, 'config': {'n_timesteps': instants}}
+    # output tokens GPT-6.1 Sol wrote at high effort on Egocentric-10K parts, by the instants each part sampled
+    measured = {408: 42_550, 473: 28_198, 287: 24_542, 280: 19_671, 178: 22_015, 177: 17_845}
+    for instants, written in measured.items():
+        assert harness.final_output_limit(64000, 'high', fields('ego_head', instants)) >= written
+    # a part at the longest ego length (330s, 660 instants) asks for the whole --max-tokens, never more
+    assert harness.final_output_limit(64000, 'high', fields('ego_head', 660)) == 64_000
+    # a short ego clip, teleop and UMI keep the flat first limit at any part length
+    assert harness.final_output_limit(64000, 'high', fields('ego_head', 40)) == 24_000
+    assert harness.final_output_limit(64000, 'high', fields('teleop_arms', 300)) == 24_000
+    assert harness.final_output_limit(64000, 'high', fields('handheld_gripper', 450)) == 24_000
+    # a cut-off reply is still sent again at the full limit
+    cut_off = {**fields('ego_head', 100), 'final_cost_history': [{'finish_reason': 'length'}]}
+    assert harness.final_output_limit(64000, 'high', cut_off) == 64_000

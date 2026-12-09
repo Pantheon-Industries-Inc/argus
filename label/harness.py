@@ -105,6 +105,14 @@ IMAGE_ESTIMATE_MARGIN = 1.25
 # in-flight budget, so the first limit sets how many requests one balance keeps in flight (measured 2026-12-09 on a
 # $256 balance: 312 at 32,000, 425 at 24,000).
 FINAL_ANSWER_TOKENS = {'touch': 16000, 'cameras': 16000}
+# A human ego answer grows with the instants it covers, because its timeline gives each hand action of the 0.5s sampling
+# its own step: GPT-6.1 Sol at high effort wrote 44 to 85 visible tokens per sampled instant on Egocentric-10K parts of
+# 88s to 236s (2026-12-09), and a 204s part (408 instants) wrote 42,550 output tokens, so the flat first limit of 24,000
+# cut most ego parts over about 140s off and paid and waited for each of them twice. An ego final call first asks for
+# ANSWER_TOKENS_PER_INSTANT per instant (1.3 times the most seen) when that is more than FINAL_ANSWER_TOKENS. Cutting
+# ego parts shorter instead cost more per footage hour, since every part pays its prompt and reasoning again. Teleop and
+# UMI answers stay under FINAL_ANSWER_TOKENS at any part length.
+ANSWER_TOKENS_PER_INSTANT = {'ego_head': 110}
 
 
 def evidence_kind(req: dict) -> str:
@@ -1190,14 +1198,21 @@ def final_cost_bound(content: list, max_tokens: int, *, model=DEFAULT_MODEL, req
     return math.ceil((prompt_bound * price_in + max_tokens * price_out) * 1_000_000) / 1_000_000
 
 
+def final_answer_tokens(fields: dict, evidence: str = 'cameras') -> int:
+    """The answer a final call first asks room for: FINAL_ANSWER_TOKENS for its evidence, or, for a rig in
+    ANSWER_TOKENS_PER_INSTANT, that rate times the instants the request samples when it is larger."""
+    rig = (fields.get('annotation_policy') or {}).get('rig')
+    instants = (fields.get('config') or {}).get('n_timesteps') or 0
+    return max(FINAL_ANSWER_TOKENS[evidence], ANSWER_TOKENS_PER_INSTANT.get(rig, 0) * instants)
+
+
 def final_output_limit(max_tokens: int, reasoning: str, fields: dict, evidence: str = 'cameras') -> int:
-    """The output limit a final call sends and reserves: FINAL_ANSWER_TOKENS for its evidence plus the effort's
-    reasoning room, at most max_tokens, or the full max_tokens once an earlier send of this unit was cut off
-    (finish_reason length)."""
+    """The output limit a final call sends and reserves: final_answer_tokens plus the effort's reasoning room, at most
+    max_tokens, or the full max_tokens once an earlier send of this unit was cut off (finish_reason length)."""
     history = fields.get('final_cost_history') or []
     if any(isinstance(attempt, dict) and reply_truncated(attempt) for attempt in history):
         return max_tokens
-    return min(max_tokens, policy.output_limit(FINAL_ANSWER_TOKENS[evidence], reasoning))
+    return min(max_tokens, policy.output_limit(final_answer_tokens(fields, evidence), reasoning))
 
 
 def persist_final_claim(path: Path, claim: dict) -> None:
