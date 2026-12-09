@@ -99,13 +99,12 @@ def stream_motion(ep: dict, v: str) -> np.ndarray:
 
 
 def actor_speed(ep: dict, g: int) -> np.ndarray:
-    """Recorded speed of actor g per anchor interval: summed joint change (deg) for joints, or
-    translation (cm) plus rotation (deg) for an end-effector pose."""
+    """Recorded speed of actor g per anchor interval: summed joint change (deg, or percent of the range for joints in
+    LeRobot's motor range, joint_steps) for joints, or translation (cm) plus rotation (deg) for an end-effector pose."""
     s = np.asarray(ep["state"], dtype=np.float64)
     o = 7 * g
     if me.state_kind(ep) == "joints":
-        w = me.arm_width(ep)
-        return np.degrees(np.abs(np.diff(s[:, w * g:w * g + w - 1], axis=0)).sum(axis=1))
+        return joint_steps(ep, g).sum(axis=1)
     tr = np.linalg.norm(np.diff(s[:, o:o + 3], axis=0), axis=1) * 100
     R = ms._rot_zyx(s[:, o + 3:o + 6])
     c = (np.einsum("tij,tij->t", R[:-1], R[1:]) - 1) / 2
@@ -197,6 +196,15 @@ def pairing(ep_dir: Path) -> dict | None:
     return r
 
 
+def joint_steps(ep: dict, g: int) -> np.ndarray:
+    """Each joint's change per anchor interval for arm g: degrees, or percent of the range for joints recorded in
+    LeRobot's -100 to 100 motor range (label/episode.py joint_span), which have no angle."""
+    s = np.asarray(ep["state"], dtype=np.float64)
+    w, span = me.arm_width(ep), me.joint_span(ep)
+    steps = np.abs(np.diff(s[:, w * g:w * g + w - 1], axis=0))
+    return np.degrees(steps) if span is None else 100 * steps / span
+
+
 JUMP_FACTOR = 5.0          # a candidate step is this many times the actor's own 95th-percentile step
 # and at least this big (cm, or deg of the largest joint), per typical frame interval
 JUMP_FLOOR = {"ee_pose": 3.0, "joints": 5.0}
@@ -213,8 +221,7 @@ def _steps(ep: dict, g: int) -> tuple[np.ndarray, np.ndarray]:
     s = np.asarray(ep["state"], dtype=np.float64)
     o = 7 * g
     if me.state_kind(ep) == "joints":
-        w = me.arm_width(ep)
-        raw = np.degrees(np.abs(np.diff(s[:, w * g:w * g + w - 1], axis=0)).max(axis=1))
+        raw = joint_steps(ep, g).max(axis=1)
     else:
         raw = np.linalg.norm(np.diff(s[:, o:o + 3], axis=0), axis=1) * 100
     ts = np.array([me.frame_time(ep, k) for k in range(len(s))], dtype=np.float64)
@@ -236,7 +243,10 @@ def jumps(ep_dir: Path) -> dict | None:
     if unaligned(ep):
         return unaligned(ep)
     sa, sb = me.state_span(ep)
-    unit = "cm" if kind == "ee_pose" else "deg"
+    span = me.joint_span(ep) if kind == "joints" else None
+    unit = "cm" if kind == "ee_pose" else "deg" if span is None else "% of range"
+    # joints in LeRobot's motor range: the floor's degrees as the same share of the range (ms.joint_threshold)
+    floor = JUMP_FLOOR[kind] if span is None else 100 * ms.joint_threshold(JUMP_FLOOR[kind], span) / span
     mapped = me.actor_views(ep)
     events = []
     for g, name in enumerate(me.actors(ep)):
@@ -248,7 +258,7 @@ def jumps(ep_dir: Path) -> dict | None:
         if inside.sum() < 10:
             continue
         p95 = float(np.percentile(st[inside], 95))
-        thr = max(JUMP_FLOOR[kind], JUMP_FACTOR * p95)
+        thr = max(floor, JUMP_FACTOR * p95)
 
         def isolated(i: int) -> bool:
             nb = [st[j] for j in (i - 1, i + 1) if 0 <= j < len(st)]
@@ -266,7 +276,7 @@ def jumps(ep_dir: Path) -> dict | None:
             events.append(ev)
     flagged = [e for e in events if e.get("visual_jump") is False]
     return {"events": events, "flagged": len(flagged) > 0,
-            "rule": f"a single-frame recorded step >= max({JUMP_FLOOR[kind]} {unit}, {JUMP_FACTOR:g} x the actor's "
+            "rule": f"a single-frame recorded step >= max({floor:.3g} {unit}, {JUMP_FACTOR:g} x the actor's "
                     f"95th-percentile step, every step rescaled to one typical frame interval so a recording gap is "
                     f"not a leap) and >= {ISOLATION:g} x the steps on either side (a leap, not fast motion), while "
                     f"the actor's own camera changes no more than {VISUAL_JUMP:g} x its median over the surrounding "

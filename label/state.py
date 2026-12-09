@@ -49,6 +49,20 @@ STILL_POSE_M = 0.003
 STILL_POSE_DEG = 1.0
 
 
+# Joints in LeRobot's -100 to 100 motor range (prepare/formats.py state_joint_span) have no angle, so a threshold on a
+# joint is read there as a share of the range. One encoder count measures about 0.05 of the range's units on three
+# SO-101 datasets (lerobot/svla_so101_pickplace, puneetpanwar/so101-table_cleanup, hachimada/so101_pick_place_red_2,
+# measured 2026-12-09), so the 200-unit range spans about 4,000 of the arm's 4,096 encoder counts per turn, and a
+# threshold of d degrees becomes d/360 of the range: the same encoder counts.
+RANGE_TURN_DEG = 360.0
+
+
+def joint_threshold(deg: float, span: float | None = None) -> float:
+    """A joint threshold of deg degrees in the state's own unit: radians, or a share of span for joints in a range of
+    that span (deg / RANGE_TURN_DEG of it)."""
+    return float(np.radians(deg)) if span is None else deg / RANGE_TURN_DEG * float(span)
+
+
 def gripper_full_range(ctx: dict) -> float | None:
     """The gripper's full range (open minus shut) in its recorded unit, from the context's "gripper_range"
     [shut, open]; None when the context does not give one."""
@@ -59,13 +73,14 @@ def gripper_full_range(ctx: dict) -> float | None:
         return None
 
 
-def still_tolerance(kind: str, dims: int, grip_range: float | None = None, width: int = 7) -> np.ndarray:
+def still_tolerance(kind: str, dims: int, grip_range: float | None = None, width: int = 7,
+                    span: float | None = None) -> np.ndarray:
     """Per-channel range allowed over a still span. kind "joints": 6 joint angles (rad) + gripper per
-    arm. kind "ee_pose": x y z (m), roll pitch yaw (rad) + gripper per gripper. The gripper's is STILL_GRIP_FRAC of
-    grip_range, its full range in its own unit (None: a 0 to 1 opening)."""
+    arm, or joints in a range of span (joint_threshold). kind "ee_pose": x y z (m), roll pitch yaw (rad) + gripper per
+    gripper. The gripper's is STILL_GRIP_FRAC of grip_range, its full range in its own unit (None: a 0 to 1 opening)."""
     grip = STILL_GRIP_FRAC * (1.0 if grip_range is None else float(grip_range))
     if kind == "joints":
-        per = [np.radians(STILL_JOINT_DEG)] * (width - 1) + [grip]
+        per = [joint_threshold(STILL_JOINT_DEG, span)] * (width - 1) + [grip]
     elif kind == "ee_pose":
         if width != 7:
             raise ValueError(f"an end-effector pose has 7 values per gripper, not {width}")
@@ -123,7 +138,8 @@ def spans_within(s: np.ndarray, tol: np.ndarray, need: int) -> list[tuple[int, i
 
 
 def still_spans(state: np.ndarray, min_s: float = MIN_STILL_S, fps: float = FPS,
-                kind: str = "joints", grip_range: float | None = None, width: int = 7) -> list[tuple[int, int]]:
+                kind: str = "joints", grip_range: float | None = None, width: int = 7,
+                span: float | None = None) -> list[tuple[int, int]]:
     """Maximal frame intervals [a, b] (inclusive) of at least min_s where every arm (or handheld
     gripper) is at rest, by the whole-span range test above (grip_range: the gripper's full range, see
     still_tolerance), found by spans_within."""
@@ -131,7 +147,7 @@ def still_spans(state: np.ndarray, min_s: float = MIN_STILL_S, fps: float = FPS,
     need = int(round(min_s * fps))
     if len(s) < need:
         return []
-    tol = still_tolerance(kind, s.shape[1], grip_range, width)
+    tol = still_tolerance(kind, s.shape[1], grip_range, width, span)
     # Physical stillness requires a reading on every channel at every frame.
     # Keep the signal helper's missing-tolerant search separate from this claim.
     finite = np.isfinite(s).all(axis=1)
@@ -259,10 +275,12 @@ def recorded_motion(state: np.ndarray, ks: list[int], names: list[str], moved=No
     return out
 
 
-def recorded_joint_motion(state: np.ndarray, ks: list[int], names: list[str], width: int = 7) -> list[dict]:
+def recorded_joint_motion(state: np.ndarray, ks: list[int], names: list[str], width: int = 7,
+                          span: float | None = None) -> list[dict]:
     """Per interval between consecutive sampled frames, per arm (7 values each: 6 joints rad, gripper):
     the largest net change of any joint (deg), the largest single-frame change of any joint (deg), and
-    the gripper value at both ends, all straight from the recorded state."""
+    the gripper value at both ends, all straight from the recorded state. Joints in a range of span (no angle) give
+    both changes in percent of that range instead (max_pct, max_step_pct)."""
     s = np.asarray(state, dtype=np.float64)
     out = []
     for a, b in zip(ks, ks[1:]):
@@ -274,8 +292,9 @@ def recorded_joint_motion(state: np.ndarray, ks: list[int], names: list[str], wi
                 row["arms"][name] = {"untracked": True}
                 continue
             steps = np.abs(np.diff(j, axis=0)).max() if b > a else 0.0
-            row["arms"][name] = {"max_deg": float(np.degrees(np.abs(j[-1] - j[0]).max())),
-                                 "max_step_deg": float(np.degrees(steps)),
-                                 "grip_a": float(s[a, o + width - 1]), "grip_b": float(s[b, o + width - 1])}
+            net = float(np.abs(j[-1] - j[0]).max())
+            moved = ({"max_deg": float(np.degrees(net)), "max_step_deg": float(np.degrees(steps))} if span is None else
+                     {"max_pct": 100 * net / span, "max_step_pct": 100 * float(steps) / span})
+            row["arms"][name] = {**moved, "grip_a": float(s[a, o + width - 1]), "grip_b": float(s[b, o + width - 1])}
         out.append(row)
     return out
