@@ -343,6 +343,8 @@ def test_reference_cost_matches_spend_after_refused_refresh(tmp_path, monkeypatc
     assert harness.run_batch([ep], out, **options()) == 0
     original = (out / (ep.name + '.json')).read_bytes()
     refresh = options(); refresh.update(force=True, max_tokens=1_000_000)
+    # the refresh's final request asks for the whole million tokens at once, whatever the first limit is
+    monkeypatch.setattr(harness, 'FINAL_ANSWER_TOKENS', dict.fromkeys(harness.FINAL_ANSWER_TOKENS, 1_000_000))
     harness.run_batch([ep], out, **refresh)
     # the refresh's final request cannot fit the cap, so no evidence selection is bought for it
     assert calls == ['selection', 'final']
