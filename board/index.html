@@ -1572,6 +1572,7 @@ h3.section .count {
 .dense-stats .ds-chip.waste { background: rgba(77,90,160,0.12); color: var(--warning);
   border-color: rgba(77,90,160,0.30); }
 .dense-stats .ds-chip.idle  { background: rgba(28,28,26,0.050); color: var(--fg-3); border-color: var(--border); }
+.dense-stats .ds-chip.none  { background: transparent; color: var(--fg-faint); border-color: var(--border); }
 
 .feed { display: flex; flex-direction: column; gap: 0; }
 .feed { container-type: inline-size; }
@@ -2480,7 +2481,10 @@ function policyLatencyHtml(idle) {
 }
 // what "both" means on the open episode's rig: a head camera films a person's hands, a handheld rig two grippers
 let ARM_NOUN = 'arms';
-function armLabel(a) { return a === 'both' ? `both ${ARM_NOUN}` : (a || '?'); }
+// a step's arm or hand; a step the model gave no arm names none, rather than a bare "?"
+function armLabel(a) { return a === 'both' ? `both ${ARM_NOUN}` : (a || ''); }
+// a step's contribution in words: an empty one is not classified, never a bare dash
+function contribWords(c) { return contribText(c) || 'not classified'; }
 function contribText(c) { return typeof c === 'string' ? c.toLowerCase() : ''; }
 function contribClass(c) {
   c = contribText(c);
@@ -2954,6 +2958,27 @@ function cameraPresentation(d, view, name) {
   if (declared && ['scene', 'sensor', 'tactile', 'other'].includes(declared.role)) return declared.role;
   return 'other';
 }
+// whether a camera has a clip to play: a static build knows (its record's media), a served board learns it when the
+// clip loads or fails (dropMissingCamera)
+function cameraHasClip(view) {
+  if (!STATIC) return true;
+  const rec = ALL_EPS.find(e => e.file === _activeFile) || {};
+  return !!(rec._media || {})[mediaKey(view)];
+}
+// a camera beside the main one whose clip the server does not have (a 404 reads as MEDIA_ERR_SRC_NOT_SUPPORTED) is
+// taken off the page, with its section heading when it was the last of its kind, so no empty black tile stands in for
+// it. A camera whose clip is there shows its first frame (its poster) until the clip plays.
+function dropMissingCamera(video) {
+  if (!video || !video.error || video.error.code !== 4) return false;
+  const cell = video.closest('.cam-cell'), row = cell && cell.parentElement;
+  if (!cell || !row || cell.classList.contains('cam-exo')) return false;
+  cell.remove();
+  for (const h of row.querySelectorAll('.cam-section'))
+    if (!(h.nextElementSibling && h.nextElementSibling.classList.contains('cam-cell'))) h.remove();
+  if (row.classList.contains('cam-row-grippers') && !row.querySelector('.cam-cell:not(.cam-exo)'))
+    row.classList.add('cam-row-single');
+  return true;
+}
 function supportingCameras(d) {
   const {views, main, side} = episodeCams(d);
   const unshown = unshownCams(d).filter(u => u.view !== main);
@@ -3205,7 +3230,7 @@ function readerIssueEntries(d) {
 // with no time are rows of the Subgoals and key events table, momentRows)
 function untimedRows(d) {
   const steps = (d.event_labels || []).filter(e => e && e.t_s == null).map(e => {
-    const cl = contribText(e.contribution) || '-';
+    const cl = contribWords(e.contribution);
     return `<div class="ev untimed">
         <span class="t">no time</span>
         <span class="who"><span class="arm ${esc(e.arm || '')}">${esc(armLabel(e.arm))}</span></span>
@@ -4484,7 +4509,7 @@ function captionRowHtml(ev) {
   return `<span class="vo-time">${fmtT(ev.t_s)}</span>
       <span class="vo-arm ${esc(ev.arm || '')}">${esc(armLabel(ev.arm))}</span>
       <span class="vo-phrase">${buildPhrase(ev)}</span>
-      <span class="vo-contrib ${contribClass(ev.contribution)}">${esc(contribText(ev.contribution) || '-')}</span>`;
+      ${contribText(ev.contribution) ? `<span class="vo-contrib ${contribClass(ev.contribution)}">${esc(contribText(ev.contribution))}</span>` : ''}`;
 }
 // one step reads as one line, as it always has; two sides at once read as one line each
 function captionHtml(rows) {
@@ -5116,26 +5141,23 @@ function snPlaybackTime(D, t) {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (clock.starts[m] <= t) lo = m; else hi = m - 1; }
   return clock.captures[lo];
 }
+// a signal's lane title in plain words, e.g. "6 values (units not recorded), placed from both starts, as no clock is
+// shared. Active once, from 10.9s to 17.2s." How the overview keeps its samples is in the panel's Sampling note
 function snWhat(s) {
   const sh = s.shape && s.shape.length > 1 ? s.shape.join(' x ') : String(s.dims);
   // values nothing in the recording or its rig description names are known by their order alone
   // (prepare/value_names.py), and declared names say where they were declared
   const un = s.unnamed && s.dims > 1 ? ' unnamed' : '';
-  let w = s.act ? `${sh}${un} values, drawn as their activity` : `${sh}${un} ${s.dims === 1 ? 'value' : 'values'}`;
-  if (s.names_source) w += `, names from ${s.names_source}`;
+  let w = `${sh}${un} ${s.dims === 1 && !un ? 'value' : 'values'}`;
   // its unit, as the prompt says it (label/signals.py unit_words)
   const units = s.units && s.units.length === s.dims ? s.units : s.unit ? Array(s.dims).fill(s.unit) : null;
   if (units) {
     const said = units.every(u => u === units[0]) ? units[0] : units.join(', ');
     w += s.units_contradicted ? `, declared in ${said}, which its readings contradict`
-      : `, in ${said}${s.units_source ? ` from ${s.units_source}` : ''}`;
-  } else if (s.units_undeclared) w += ', unit undeclared';
-  if (s.touch || s.rests_and_rises) {
-    if (s.direction === 'down') w += ', falls when active';
-    else if (s.direction === 'up') w += ', rises when active';
-    const k = (s.spans || []).length;
-    w += k ? `, away from rest ${k === 1 ? 'once' : k + ' times'}` : '';
-  }
+      : ` in ${said}${s.units_source ? ` (from ${s.units_source})` : ''}`;
+  } else if (s.units_undeclared) w += ' (units not recorded)';
+  if (s.act) w += ', drawn as their overall activity';
+  if (s.names_source) w += `, names from ${s.names_source}`;
   // placed on the video from both starts, because the recording shares no clock with the cameras
   // (prepare/formats.py mark_assumed), or one row per frame, because a table has as many rows as the video has
   // frames (prepare/formats.py ALIGNED_ROWS), as the prompt says it; an untimed signal's note says it once for all
@@ -5148,9 +5170,15 @@ function snWhat(s) {
   else if (s.aligned_by) w += ', ' + placementText(s.aligned_by);
   if (s.camera_aligned_by === 'assumed camera clock' && s.aligned_by !== 'assumed camera clock')
     w += ', shown on an assumed camera presentation clock';
-  if (s.sampling && s.sampling.method === 'bucket extrema')
-    w += s.sampling.extrema_complete ? ', overview retains bucket extrema at their recorded times'
-      : ', bounded overview; not every extremum fits';
+  w += '.';
+  // when it is active (a touch, or a signal that rests and rises: label/signals.py), from its spans away from rest
+  const spans = (s.touch || s.rests_and_rises) ? (s.spans || []).filter(x => Array.isArray(x) && x.length > 1) : [];
+  const when = x => `from ${fmtT(Number(x[0]))} to ${fmtT(Number(x[1]))}`;
+  if (spans.length === 1) w += ` Active once, ${when(spans[0])}.`;
+  else if (spans.length > 1) w += ` Active ${spans.length} times, first ${when(spans[0])}.`;
+  // the overview keeps every peak (the Sampling note says how), or says plainly where it could not
+  if (s.sampling && s.sampling.method === 'bucket extrema' && !s.sampling.extrema_complete)
+    w += ' This overview leaves out some peaks.';
   return w;
 }
 // Mirror prepare.signal_alignment. Unknown placements remain qualified without claiming separate clocks.
@@ -5333,7 +5361,7 @@ function snStillHtml(D) {
       `${esc(s.name)} (${size(s)})`).join(', ')}.</div>` : '')
     + ((D.untimed || []).length ? `<div class="sn-note">Not drawn on the video's timeline, as ${D.untimed.length === 1
       ? 'it shares' : 'they share'} no clock with the cameras, so ${D.untimed.length === 1 ? 'its' : 'their'} timing `
-      + `relative to the video is unknown: ${D.untimed.map(s => `${esc(s.name)} (${esc(snWhat(s))})`).join('; ')}.</div>`
+      + `relative to the video is unknown: ${D.untimed.map(s => `${esc(s.name)} (${esc(snWhat(s).replace(/\.$/, ''))})`).join('; ')}.</div>`
       : '');
 }
 // lay out the panel for the episode renderEp just drew, and wire it to the playhead (its listeners go with the render).
@@ -7163,10 +7191,13 @@ function renderEp(d, opts) {
   }
 
   // Outcome counts (for the dense-timeline count badge)
+  // every step is counted once, so the chips add up to the steps: one the model left unclassified (or gave a word
+  // other than the three) is counted as not classified
   const contribs = {advancing: 0, wasteful: 0, idle: 0};
+  let unclassified = 0;
   for (const e of eventLabels) {
     const c = contribText(e.contribution);
-    if (c in contribs) contribs[c]++;
+    if (Object.hasOwn(contribs, c)) contribs[c]++; else unclassified++;
   }
 
   // the timeline's length: the last dense segment and every goal, task, key-event and recovery time, so no marker
@@ -7234,6 +7265,7 @@ function renderEp(d, opts) {
     : givenSession ? (tasksFormat ? 'Given task and summary of the tasks' : 'Given task and session summary')
     : hasTasks ? (tasksFormat ? 'Summary of the tasks' : 'Session summary')
     : givenMode ? `Given goal and ${whoOwn(who, 'independent assessment')}`
+    : BOARD.model_attribution === false ? 'Task, as Argus read it'
     : `Task, as ${esc(nameParts(who)[0])}${nameParts(who)[1] ? ` (${esc(nameParts(who)[1])})` : ''} assessed it`;
   // a text the dataset holds over the whole recording beside the instruction (label/task_claims.py), never a step
   const wholeHtml = (tasksFormat ? d.dataset_task_claims || [] : []).map(x => `<div class="goal-given">`
@@ -7544,8 +7576,10 @@ function renderEp(d, opts) {
   // the top camera when there is one, else the first gripper camera; side cells show the rest.
   const {views: camViews, main: mainCam} = episodeCams(d);
   const hasTop = sceneFirstLayout(d);
-  const sideCams = episodeCams(d).side;
-  const supportCams = supportingCameras(d);
+  // only the cameras with a clip get a cell: a label that names no cameras gets the rig's usual ones guessed
+  // (episodeCams), and a guess with no clip must not draw an empty tile
+  const sideCams = episodeCams(d).side.filter(cameraHasClip);
+  const supportCams = supportingCameras(d).filter(c => cameraHasClip(c.view));
   const camLabel = v => cameraCaption(d, v);
   // the side cells' video ids: the two mounted cameras keep theirs, any other camera is video-<its view>
   const sideId = v => v === 'left' ? 'video-wl' : v === 'right' ? 'video-wr' : `video-${v}`;
@@ -7940,7 +7974,7 @@ function renderEp(d, opts) {
     <h4 class="subsection">Object relationships</h4>
     <div class="info-block sg-snap" id="sg-snap"></div>
     <h4 class="subsection">Workspace</h4>
-    <div class="info-block"><div class="inv-list">${invHtml || '<span style="color:var(--fg-3)">empty</span>'}</div></div>`;
+    <div class="info-block"><div class="inv-list">${invHtml || '<span style="color:var(--fg-3)">No objects listed</span>'}</div></div>`;
   const gripOnly = !isEgo && !hasTop;
   const mainIsScene = cameraPresentation(d, mainCam) === 'scene';
   const sensorBand = '<div class="sensor-evidence-band" id="sensor-evidence-band" hidden></div>';
@@ -8052,7 +8086,7 @@ function renderEp(d, opts) {
       </div>`;
     } else {
       const e = it.e; const cc = contribClass(e.contribution);
-      const cl = contribText(e.contribution) || '-';
+      const cl = contribWords(e.contribution);
       feedHtml += `<div class="ev" data-t="${esc(e.t_s)}" data-idx="${idx}">
         <span class="t">${fmtT(e.t_s)}</span>
         <span class="who"><span class="arm ${esc(e.arm || '')}">${esc(armLabel(e.arm))}</span></span>
@@ -8077,16 +8111,20 @@ function renderEp(d, opts) {
 
     <h3 class="section dense-head">Dense timeline</h3>
     <div class="dense-stats">
-      <span class="ds-total">${eventLabels.length} steps</span>
+      <span class="ds-total">${eventLabels.length} ${eventLabels.length === 1 ? 'step' : 'steps'}</span>
       <span class="ds-chip adv">${contribs.advancing} advancing</span>
       <span class="ds-chip waste">${contribs.wasteful} wasteful</span>
       <span class="ds-chip idle">${contribs.idle} idle</span>
+      ${unclassified ? `<span class="ds-chip none">${unclassified} not classified</span>` : ''}
     </div>
     <div class="feed" id="feed">${feedHtml || '<div class="ev empty"><span class="phrase">no events</span></div>'}</div>
   `;
 
   // wire interactions
   attachVideoSources(leftCol, window._epAbort.signal);
+  for (const v of leftCol.querySelectorAll('.cam-row .cam-cell:not(.cam-exo) video:not(.dp-vid)')) {
+    if (!dropMissingCamera(v)) v.addEventListener('error', () => dropMissingCamera(v), {signal: window._epAbort.signal});
+  }
   const vid = document.getElementById('video');
   const ph  = document.getElementById('playhead');
   const tl  = document.getElementById('timeline');
@@ -8809,7 +8847,7 @@ function renderEp(d, opts) {
   let lastSg = -2;
   function renderSceneGraph(t) {
     if (!sgEl) return;
-    if (!sgSnaps.length) { sgEl.innerHTML = '<span style="color:var(--fg-3)">none</span>'; return; }
+    if (!sgSnaps.length) { sgEl.innerHTML = '<span style="color:var(--fg-3)">No object relationships found</span>'; return; }
     let si = 0;
     for (let i = 0; i < sgSnaps.length; i++) { if (sgSnaps[i].t_s <= t + 0.05) si = i; else break; }
     if (si === lastSg) return;

@@ -60,5 +60,5 @@ check(gapPlot.includes('M0.0 92.0L508.3 8.0M750.0 92.0'), 'native gaps break the
 const omittedPlot = P({vals: {dims: 1, v: [0, 9, 0]}, break_before: [[]]}, [0, .508333333, .75], 1);
 check(omittedPlot.includes('M0.0 92.0L508.3 8.0L750.0 92.0'), 'overview omission is not labeled as a source gap');
 check(T.snWhat({dims: 1, sampling: {method: 'bucket extrema', extrema_complete: false}})
-  .includes('not every extremum fits'), 'budget limits remain explicit');
+  .includes('This overview leaves out some peaks.'), 'budget limits remain explicit');
 process.exit(bad ? 1 : 0);
