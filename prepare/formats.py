@@ -5738,6 +5738,14 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
     return out, ", ".join(sorted(sources)) or None
 
 
+def lerobot_depth_flag(feature: dict) -> bool:
+    """Whether a LeRobot video feature's info marks it a depth map. LeRobot's depth format writes the flag as
+    is_depth_map (CarolinePascal/depth_dataset_video_20260628_201813), and earlier exports as video.is_depth_map, so a
+    depth video whose name does not say depth was read as a colour camera."""
+    info = feature.get("info") or {}
+    return bool(info.get("video.is_depth_map") or info.get("is_depth_map"))
+
+
 def read_root(rdir: Path, rel: str) -> dict:
     """One LeRobot dataset folder, normalised: cameras, frame rate, and one row per episode with its video
     paths (or packed windows), its data file and its task text, plus plain-words notes on what was read and
@@ -5784,8 +5792,9 @@ def read_root(rdir: Path, rel: str) -> dict:
                     and sensor_representation(f) in ('depth', 'disparity')]
     image_signals = [k for k, f in feats.items() if f.get("dtype") == "image" and k not in image_depths
                      and (sensor_representation(f) == 'signal' or 0 < side(f) < CAMERA_MIN_PX)]
-    is_depth = lambda k, f: bool((f.get("info") or {}).get("video.is_depth_map")) or names_depth(k)
+    is_depth = lambda k, f: lerobot_depth_flag(f) or names_depth(k)
     depth_cams = [k for k, f in feats.items() if f.get("dtype") == "video" and is_depth(k, f)]
+    audio = [k for k, f in feats.items() if f.get("dtype") == "audio"]
     cams = [k for k, f in feats.items() if f.get("dtype") == "video" and k not in depth_cams]
     image_cams = [k for k, f in feats.items() if f.get("dtype") == "image" and k not in image_signals and k not in image_depths]
     if not cams:
@@ -5822,7 +5831,7 @@ def read_root(rdir: Path, rel: str) -> dict:
     annotated, annot_src = annotated_instructions(rdir / "meta", reads)
     root = {"dir": str(rdir), "rel": rel, "info": info, "version": version, "v3": v3, "fps": fps,
             "robot_type": (info or {}).get("robot_type"), "features": feats, "cams": cams, "image_cams": image_cams,
-            "image_signals": image_signals, "image_depths": image_depths, "depth_cams": depth_cams,
+            "image_signals": image_signals, "image_depths": image_depths, "depth_cams": depth_cams, "audio": audio,
             "tasks_by_index": tasks_by_index, "annotated": annotated, "annot_src": annot_src,
             "used": used, "missing": missing, "episodes": [], "recordings": [],
             "metadata_read": reads["metadata_read"], "metadata_issues": reads["metadata_issues"],
@@ -5918,7 +5927,18 @@ def _episodes_v2(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
                 absent.append(e)
             continue
         fields = episode_row_fields(root, episode_file, row, e)
-        root["episodes"].append({"eidx": e, **fields, "data": data, "videos": vids_e})
+        audio_e = {}
+        for key in root.get("audio") or ():
+            try:
+                cand = rdir / info.get("audio_path", LEROBOT_V2_AUDIO).format(
+                    episode_chunk=e // (chunk or 1000), audio_key=key, episode_index=e)
+                p = inside(rdir, cand) if cand.exists() else None
+            except (KeyError, IndexError, ValueError):
+                p = None
+            if p is not None:
+                audio_e[key] = (p, 0.0, None)
+        root["episodes"].append({"eidx": e, **fields, "data": data, "videos": vids_e,
+                                 **({"audio": audio_e} if audio_e else {})})
     absent_note(root, absent)
     no_video_note(root, rdir, no_video)
 
@@ -6009,8 +6029,20 @@ def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
                     skipped.append(eidx)
                 continue
             fields = episode_row_fields(root, p, e, eidx)
+            audio_e = {}
+            for key in root.get("audio") or ():
+                try:
+                    a = inside(rdir, rdir / info.get("audio_path", LEROBOT_V3_AUDIO).format(
+                        audio_key=key, chunk_index=int(scalar(e[f"audio/{key}/chunk_index"])),
+                        file_index=int(scalar(e[f"audio/{key}/file_index"]))))
+                    if a.exists():
+                        audio_e[key] = (a, float(scalar(e[f"audio/{key}/from_timestamp"])),
+                                        float(scalar(e[f"audio/{key}/to_timestamp"])))
+                except (KeyError, ValueError, TypeError):
+                    pass             # the signal is named as not read, with why (lerobot_audio)
             root["episodes"].append({"eidx": eidx, **fields, "data": data, "videos": vids_e,
-                                     **({"unplaced": unplaced} if unplaced else {})})
+                                     **({"unplaced": unplaced} if unplaced else {}),
+                                     **({"audio": audio_e} if audio_e else {})})
         for p, bad in unlocated.items():
             # an episode whose data file cannot be located is read from its video alone; the metadata says why
             shown = ", ".join(f"episode {i} ({why})" for i, why in bad[:20]) + (
@@ -6887,9 +6919,117 @@ def lerobot_image_depth(ep, ctx, root, df, signals, *, anchor_times=None, image_
     return signals
 
 
-def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None):
+def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None, row=None):
     signals = recorded_signals(df, set(used) | set(root.get('image_depths') or []), n, root['features'])
+    fps = float(episode_fps(ctx, times=anchor_times, default=None)[0] or declared_fps(root) or 30.)
+    write_audio(ep, lerobot_audio(signals, root, row or {}, n, fps, anchor_times=anchor_times))
     return lerobot_image_depth(ep, ctx, root, df, signals, anchor_times=anchor_times)
+
+
+# where LeRobot keeps each audio feature's file when info.json gives no audio_path (huggingface/lerobot#2824)
+LEROBOT_V2_AUDIO = "audio/chunk-{episode_chunk:03d}/{audio_key}/episode_{episode_index:06d}.m4a"
+LEROBOT_V3_AUDIO = "audio/{audio_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.m4a"
+
+
+def audio_loudness(path: Path, start_s: float, edges: np.ndarray) -> tuple[np.ndarray, float]:
+    """((len(edges) - 1, 2) root mean square and peak, sample rate) of an audio file's samples in each window
+    [edges[i], edges[i + 1]) of its own clock, from start_s on: the per-message loudness the MCAP reader keeps for a
+    contact microphone (read_mcap's "samples"), here one window per video frame. Every channel counts; integer samples
+    are scaled to fractions of full scale. A window with no sample is NaN. Decoding streams frame by frame from a seek
+    before start_s, so a packed file of many episodes is not read whole."""
+    import av
+    m = len(edges) - 1
+    sq, cnt, peak = np.zeros(m), np.zeros(m), np.full(m, np.nan)
+    with av.open(str(path)) as c:
+        if not c.streams.audio:
+            raise ValueError("it holds no audio stream")
+        s = c.streams.audio[0]
+        rate = float(s.rate or s.codec_context.sample_rate or 0)
+        if rate <= 0:
+            raise ValueError("it states no sample rate")
+        if start_s > 1.0 and s.time_base:
+            c.seek(max(0, int((start_s - 1.0) / float(s.time_base))), stream=s, any_frame=False, backward=True)
+        for fr in c.decode(s):
+            if fr.pts is None or fr.time is None:
+                continue
+            if fr.time > edges[-1]:
+                break
+            x = fr.to_ndarray()
+            if fr.format.is_planar:
+                x = x.reshape(len(fr.layout.channels), -1)
+            else:
+                x = x.reshape(-1, len(fr.layout.channels)).T
+            if x.dtype.kind in "iu":
+                full = float(2 ** (8 * x.dtype.itemsize - 1))
+                x = (x.astype(np.float64) - (full if x.dtype.kind == "u" else 0.0)) / full
+            x = x.astype(np.float64)
+            t = fr.time + np.arange(x.shape[1]) / rate
+            i = np.searchsorted(edges, t, side="right") - 1
+            ok = (i >= 0) & (i < m)
+            if not ok.any():
+                continue
+            i, x = i[ok], x[:, ok]
+            np.add.at(sq, i, (x ** 2).sum(axis=0))
+            np.add.at(cnt, i, x.shape[0])
+            frame_peak = np.abs(x).max(axis=0)
+            np.fmax.at(peak, i, frame_peak)
+    out = np.full((m, 2), np.nan)
+    has = cnt > 0
+    out[has, 0] = np.sqrt(sq[has] / cnt[has])
+    out[has, 1] = peak[has]
+    return out, rate
+
+
+AUDIO_JSON = "audio.json"
+
+
+def write_audio(ep: Path, entries: dict) -> None:
+    """audio.json ({signal name: {"key", "path", "offset_s", "sample_rate"}}): each microphone's file and where the
+    episode clock's 0 falls in it, file time = offset_s + episode time (before context.json clock_zero_s), which
+    board/clips.py cuts the board's sound from. An episode with no sound keeps no audio.json from an earlier run."""
+    p = Path(ep) / AUDIO_JSON
+    if not entries:
+        p.unlink(missing_ok=True)
+        return
+    Path(ep).mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(entries, indent=1))
+
+
+def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, anchor_times=None) -> dict:
+    """Each LeRobot audio feature (dtype audio, huggingface/lerobot#2824) as a signal of its loudness on the episode's
+    frames, root mean square and peak per frame, marked {"kind": "samples", "sample_rate"} as the MCAP reader marks a
+    contact microphone, so the board shows it as that sound's lane. The episode's audio is at from_timestamp (its
+    place in a packed v3 file) plus the feature's start_time_s (the audio LeRobot records before the episode's first
+    frame) plus the frame's time on the episode clock. Audio that is not uploaded or does not decode is named in
+    left_out with why, never dropped without a word. Returns each kept microphone's write_audio entry."""
+    keys = root.get("audio") or []
+    if not keys or not n:
+        return {}
+    clips = {}
+    t = np.asarray(anchor_times, dtype=np.float64) if anchor_times is not None and len(anchor_times) == n \
+        else np.arange(n) / fps
+    edges = np.append(t, t[-1] + (float(np.median(np.diff(t))) if n > 1 else 1.0 / fps))
+    for key in keys:
+        src = (row.get("audio") or {}).get(key)
+        if src is None:
+            out.left_out.append((key, "its audio file for this episode is not in the upload"))
+            continue
+        path, base, _ = src
+        info = (root["features"].get(key) or {}).get("info") or {}
+        try:
+            lead = float(info.get("start_time_s") or 0.0)
+            a, rate = audio_loudness(Path(path), base + lead, edges + base + lead)
+        except Exception as error:  # noqa: BLE001 - PyAV on upload bytes raises many types; named in left_out
+            out.left_out.append((key, f"its audio file could not be decoded ({plain_error(error)})"))
+            continue
+        if not np.isfinite(a).any():
+            out.left_out.append((key, "its audio file holds no sound in this episode's time"))
+            continue
+        kept = out.add(key, a, names=["root mean square", "peak"], origin=Path(path).name,
+                       source=f"LeRobot audio file {Path(path).resolve().relative_to(Path(root['dir']).resolve()).as_posix()}")
+        out.meta[kept].update({"kind": "samples", "sample_rate": rate})
+        clips[kept] = {"key": key, "path": str(Path(path).resolve()), "offset_s": base + lead, "sample_rate": rate}
+    return clips
 
 
 _PACKED_OWNERSHIP_LOCK = threading.RLock()
@@ -7296,7 +7436,7 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
             skip_when_cameras_only()
             signals = lerobot_recorded_signals(ep, ctx, r, aligned_df, _used_columns(kind, state, action, state_columns,
                                                action_columns, df=aligned_df) | set(hold_back), ctx["n_state_frames"],
-                                               anchor_times=encoded_times[anchor])
+                                               anchor_times=encoded_times[anchor], row=row)
             if partial_rows and df is not None:
                 retain_partial_publisher_table(signals, df, r['features'], hold_back)
         return finish_lerobot(ep, ctx, sources, state if kind != "none" else None, action, times, signals, df, row)
@@ -7366,7 +7506,7 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
         skip_when_cameras_only()
         signals = lerobot_recorded_signals(ep, ctx, r, df, _used_columns(kind, state, action, state_columns,
                                            action_columns, df=df) | set(hold_back), ctx["n_state_frames"],
-                                           anchor_times=(times or {}).get(anchor))
+                                           anchor_times=(times or {}).get(anchor), row=row)
     return finish_lerobot(ep, ctx, sources, state if kind != "none" else None, action, times, signals, df, row)
 
 
@@ -13410,7 +13550,7 @@ def absent_take_notes(items: list[dict]) -> set[Path]:
             for p in episode_notes(view)["absent"]}
 
 
-LEROBOT_PARTS = ("meta", "data", "videos", "images")
+LEROBOT_PARTS = ("meta", "data", "videos", "images", "audio")
 
 
 def lerobot_own(p: Path, rdirs: list[Path]) -> bool:
@@ -13476,7 +13616,7 @@ def unread_files(root: Path, det: dict, items: list[dict]) -> list[str]:
     out = []
     for p in files_under(root):
         x = p.suffix.lower()
-        internal = any(r in p.parents and p.relative_to(r).parts[0] in ("data", "videos", "images") for r in rdirs)
+        internal = any(r in p.parents and p.relative_to(r).parts[0] in ("data", "videos", "images", "audio") for r in rdirs)
         if internal or p.resolve() in notes:
             continue
         if any(p.resolve() in lerobot_metadata_paths(r) for r in rdirs):

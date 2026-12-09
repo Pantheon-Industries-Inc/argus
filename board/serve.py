@@ -75,7 +75,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 
 from label import remote_video
-from board.clips import DEPTH, clip_path    # one rule for where a camera's clip is, for the writer and this server
+from board.clips import AUDIO, DEPTH, audio_clip, audio_clips, clip_path    # one rule for where a camera's clip is, for the writer and this server
 from board.families import Families
 from board.label_projection import open_at_cut, shown_tasks, tasks_format, verdict_or_tasks
 from board.public_export import project as public_json
@@ -2426,6 +2426,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if (q.get("download") or [""])[0] == "1" \
                 else None
             self._send_file(mp4, "video/mp4", name, validate=name is None)
+            return
+        if parsed.path == "/api/audio":
+            # one microphone's sound on the board clock (board/clips.py cut_audio), played by the page's sound switch;
+            # download=1 saves it as a file of its own
+            q = urllib.parse.parse_qs(parsed.query)
+            eid, mic = (q.get("id") or [""])[0], (q.get("mic") or [""])[0]
+            m4a = audio_clip(MP4_DIR, eid, mic)
+            if not eid or not mic or "/" in mic or not _under(MP4_DIR / AUDIO, m4a) or not m4a.is_file():
+                self._send(404, {"error": "no sound for this episode"})
+                return
+            name = f"{eid}_{mic}.m4a" if (q.get("download") or [""])[0] == "1" else None
+            self._send_file(m4a, "audio/mp4", name, validate=name is None)
             return
         if parsed.path == "/api/footage":
             # the episode's cameras in one video (footage), whole or from t0 to t1 s; prepare=1 makes it and answers

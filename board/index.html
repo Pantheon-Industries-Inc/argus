@@ -1198,6 +1198,21 @@ h4.subsection .count { margin-left: 6px; font: 500 11px/1 var(--mono); color: va
 .cam-dp:hover { background: rgba(0,0,0,0.82); }
 .cam-dp[hidden] { display: none; }
 .cam-exo .cam-dp { top: calc(var(--fx-top, 0px) + 40px); right: calc(var(--fx-right, 0px) + 8px); }
+/* an episode with a microphone: a switch under the main camera's full-screen button (under its depth switch when it has
+   one) plays the sound with the video. Off until it is switched on; the choice is kept across episodes and visits. */
+.cam-snds { position: absolute; z-index: 5; top: calc(var(--fx-top, 0px) + 40px); right: calc(var(--fx-right, 0px) + 8px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.cam-dp:not([hidden]) ~ .cam-snds { top: calc(var(--fx-top, 0px) + 72px); }
+.cam-snd { height: 26px; padding: 0 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid rgba(255,255,255,0.18); border-radius: 5px; background: rgba(0,0,0,0.55); color: #fff;
+  font: 500 10px/1 var(--mono); white-space: nowrap; transition: background-color 160ms ease, border-color 160ms ease; }
+.cam-snd:hover { background: rgba(0,0,0,0.82); }
+.cam-snd[hidden] { display: none; }
+.cam-snd .hp-sw { border-color: rgba(255,255,255,0.45); }
+.cam-snd .hp-sw::after { background: rgba(255,255,255,0.75); }
+.cam-snd[aria-pressed="true"] { border-color: rgba(255,255,255,0.45); }
+.cam-snd[aria-pressed="true"] .hp-sw { background: #fff; border-color: #fff; }
+.cam-snd[aria-pressed="true"] .hp-sw::after { transform: translateX(10px); background: #000; }
 .cam-dp .hp-sw { border-color: rgba(255,255,255,0.45); }
 .cam-dp .hp-sw::after { background: rgba(255,255,255,0.75); }
 .cam-dp[aria-pressed="true"] { border-color: rgba(255,255,255,0.45); }
@@ -3065,6 +3080,9 @@ function buildVideoMenu() {
     + (cams.length > 1 ? `<div class="vd-cams">Each camera on its own</div><div class="vd-cam-row">`
       + cams.map(c => `<a role="menuitem" href="api/video?id=${eidEnc}&cam=${encodeURIComponent(c)}&download=1" download>${esc(name(c))}`
         + `</a>`).join('') + `</div>` : '')
+    + (audioMics(_activeFile).length ? `<div class="vd-cams">Sound on its own</div><div class="vd-cam-row">`
+      + audioMics(_activeFile).map(m => `<a role="menuitem" href="api/audio?id=${eidEnc}&mic=${encodeURIComponent(m)}`
+        + `&download=1" download>${esc(m)} (m4a)</a>`).join('') + `</div>` : '')
     + `<div class="vd-status" id="vd-status" role="status"></div>`;
 }
 async function vdDownload(t0, t1) {
@@ -5087,6 +5105,25 @@ function depthViews(file) {
   }
   return BOARD.sensors && SN_INDEX && SN_INDEX[file] ? (SN_INDEX[file].depth || []).filter(view => !unpaired.includes(view)) : [];
 }
+// the episode's microphones with a sound to play (board/clips.py audio/<mic>/, listed by board/sensors.py)
+function audioMics(file) {
+  if (STATIC) {
+    const rec = ALL_EPS.find(e => e.file === file) || {};
+    return Object.keys(rec._media || {}).filter(k => k.startsWith('audio_')).map(k => k.slice(6));
+  }
+  return BOARD.sensors && SN_INDEX && SN_INDEX[file] ? (SN_INDEX[file].audio || []) : [];
+}
+function audioSrc(file, eidEnc, mic) {
+  if (!STATIC) return 'api/audio?id=' + eidEnc + '&mic=' + encodeURIComponent(mic);
+  const rec = ALL_EPS.find(e => e.file === file) || {};
+  return BOARD.media + ((rec._media || {})['audio_' + mic] || '');
+}
+// one switch per microphone on the main camera, named by the microphone when there is more than one
+function sndHtml(mics) {
+  return !mics.length ? '' : '<div class="cam-snds">' + mics.map(m => `<button class="cam-snd" type="button" data-mic="${esc(m)}" aria-pressed="false" title="Play `
+    + `${esc(m)} with the video"><span class="hp-sw" aria-hidden="true"></span>Sound${mics.length > 1
+    ? ' ' + esc(m.split(/[._]/).pop()) : ''}</button>`).join('') + '</div>';
+}
 // on its own line after the camera's video, so a camera without depth draws exactly as before
 function dpHtml(v, views) {
   if (!views.includes(v)) return '';
@@ -6854,6 +6891,57 @@ function setupDepth(file, eidEnc, on, label) {
   }
 }
 
+// The main camera's sound: the chosen microphone's clip, which starts at the board clock's 0 (board/clips.py cut_audio),
+// plays at the video's time and rate and stops with it. Muted until a switch is turned on; the choice is kept.
+let SND_ON = '';
+try { SND_ON = localStorage.getItem('board.sound') || ''; } catch (e) {}
+// seconds the sound may drift from the picture before it is put back. A playing sound reads a steady ~75ms behind the
+// picture in Chromium, which a seek cannot remove (it comes back after every seek), so the tolerance sits well above it
+// and only a real slip (a stall, a tab woken from the background) moves the sound
+const SND_TOL = 0.2;
+function setupSound(file, eidEnc, on) {
+  const vid = document.getElementById('video'), btns = [...document.querySelectorAll('.cam-snd')];
+  if (!vid || !btns.length) return;
+  const au = document.createElement('audio');
+  au.className = 'ep-snd'; au.preload = 'none'; au.hidden = true;
+  vid.parentElement.appendChild(au);
+  let mic = '';
+  const follow = (hard) => {
+    if (!mic || !au.getAttribute('src') || au.readyState < 1) return;
+    if (au.playbackRate !== vid.playbackRate) au.playbackRate = vid.playbackRate;
+    if (hard || Math.abs(au.currentTime - vid.currentTime) > SND_TOL) {
+      try { au.currentTime = vid.currentTime; } catch (_) {}
+    }
+    if (vid.paused || vid.ended || vid.seeking) { if (!au.paused) au.pause(); }
+    else if (au.paused) au.play().catch(() => {});
+  };
+  const set = (m) => {
+    mic = m;
+    for (const b of btns) b.setAttribute('aria-pressed', String(!!m && b.dataset.mic === m));
+    if (!m) { au.pause(); return; }
+    const src = audioSrc(file, eidEnc, m);
+    if (au.getAttribute('src') !== src) {
+      au.preload = 'auto'; au.src = src;
+      au.addEventListener('loadedmetadata', () => follow(true), {once: true});
+    } else follow(true);
+  };
+  for (const b of btns) b.addEventListener('click', () => {
+    const m = mic === b.dataset.mic ? '' : b.dataset.mic;
+    SND_ON = m;
+    try { localStorage.setItem('board.sound', m); } catch (e) {}
+    set(m);
+  });
+  // no sound to play after all: its switch goes
+  on(au, 'error', () => { const b = btns.find(x => x.dataset.mic === mic); if (b) b.hidden = true; set(''); });
+  for (const ev of ['play', 'pause', 'ratechange', 'ended']) on(vid, ev, () => follow(false));
+  on(vid, 'seeking', () => { if (!au.paused) au.pause(); });
+  on(vid, 'seeked', () => follow(true));
+  const iv = setInterval(() => { if (mic && !vid.paused) follow(false); }, 250);
+  window._epCleanup.push(() => { clearInterval(iv); au.pause(); au.removeAttribute('src'); au.load(); });
+  // the sound left on in the last episode stays on: the same microphone, else this episode's first
+  if (SND_ON) set(btns.some(b => b.dataset.mic === SND_ON) ? SND_ON : btns[0].dataset.mic);
+}
+
 // The rail's "Labels by" block and the episode's header sit side by side from 1230 px up: the divider under each is one
 // line across the page. Their tops are put on one line and both take the taller height, so a header that wraps (a long
 // name, the footage line) never leaves the two dividers at different heights. Stacked, below 1230 px, they are left alone.
@@ -7551,6 +7639,7 @@ function renderEp(d, opts) {
   const sideId = v => v === 'left' ? 'video-wl' : v === 'right' ? 'video-wr' : `video-${v}`;
   const videoUrl = videoSrc(eidEnc, mainCam);
   const dpViews = depthViews(_activeFile);     // the cameras with a depth clip, each with its switch
+  const sndMics = audioMics(_activeFile);      // the microphones with a sound to play, each with its switch
   const evidence = sensorEvidence({...d, contacts: touch.contacts});
   if (evidence.grip && evidence.grip.generic) evidence.grip.media = {eid: eidEnc, file: _activeFile};
   // Keep recording diagnostics together, apart from the annotated findings.
@@ -7961,7 +8050,7 @@ function renderEp(d, opts) {
         <div class="cam-cell cam-exo">
           <button class="fs-btn" id="fs-btn" title="fullscreen (keeps overlays)">&#9974;</button>
           <video id="video" data-view="${esc(mainCam)}" controls controlslist="nofullscreen" preload="auto" playsinline${keep ? '' : ` ${videoSourceAttr(videoUrl)}${posterAttr(eidEnc,
-            mainCam)}`}></video>${dpHtml(mainCam, dpViews)}
+            mainCam)}`}></video>${dpHtml(mainCam, dpViews)}${sndHtml(sndMics)}
           ${isEgo ? '<canvas class="hp-canvas" id="hp-canvas" aria-hidden="true"></canvas>' : ''}
           ${isEgo ? `<div class="top-hud" id="top-hud"><div class="top-hud-in">
             <div class="th-l">${mainCameraLabel}${progOverlayHtml}</div>
@@ -8961,6 +9050,7 @@ function renderEp(d, opts) {
     if (!vid.paused && !vid.ended) frame = requestAnimationFrame(update);
   }
   setupDepth(_activeFile, eidEnc, on, d);
+  setupSound(_activeFile, eidEnc, on);
   syncAll(vid && keep ? vid.currentTime : 0);
   setupHandPose(vid, exoCell, isEgo, on, _activeFile);
 }

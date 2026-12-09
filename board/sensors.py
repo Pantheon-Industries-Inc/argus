@@ -27,7 +27,8 @@ One file:
    "sample_indices": [i, ...],             bounded bucket extrema, in original order
    "sampling": {"method", "extrema_complete"}, overview qualification, not an event detector
    "signals": [one per signal, in the dataset's order],
-   "depth": {view: {"units", "scale_m", "kind", "ticks", "bar"}}}
+   "depth": {view: {"units", "scale_m", "kind", "ticks", "bar"}},
+   "audio": {signal: {"mic", "sample_rate"}}}  each microphone the page can play, its sound cut by board/clips.py
 
 A signal: "name", "dims", and when the dataset gives them "shape" ([16, 16]), "names" (one per value) with
 "names_source" when a declaration beside the values gave them (prepare/value_names.py), or "unnamed": true when nothing
@@ -436,6 +437,12 @@ def episode_doc(ep_dir: Path) -> dict | None:
             if len(captures):
                 ticks, _ = display_ticks(captures, fps, True, t, np.arange(n) - skip)
                 doc["playback"] = {"starts": (ticks / DISPLAY_TICKS_PER_S).tolist(), "captures": captures.tolist()}
+    audio_p = ep_dir / "audio.json"
+    if audio_p.exists():
+        # each microphone the board can play (board/clips.py cuts its sound to audio/<mic>/), by its signal's name
+        from board.clips import audio_name
+        doc["audio"] = {name: {"mic": audio_name(name), "sample_rate": e.get("sample_rate")}
+                        for name, e in json.loads(audio_p.read_text()).items()}
     if depth_p.exists():
         from label import depth as dp
         entries = dp.load(ep_dir)
@@ -462,6 +469,7 @@ def summary(doc: dict) -> dict:
     return {"signals": sum(1 for s in sigs if not s.get("constant") and not s.get("no_reading")),
             "constant": sum(1 for s in sigs if s.get("constant")), **({"no_reading": none} if none else {}),
             "depth": sorted(doc.get("depth") or {}),
+            **({"audio": sorted(e["mic"] for e in doc["audio"].values())} if doc.get("audio") else {}),
             **({'unpaired_depth': sorted(view for view, entry in (doc.get('depth') or {}).items()
                                         if entry.get('playback', {}).get('kind') == 'source_frames')}
                if any(entry.get('playback', {}).get('kind') == 'source_frames'
