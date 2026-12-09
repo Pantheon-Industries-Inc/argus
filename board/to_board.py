@@ -112,9 +112,12 @@ def label_failed(result: dict) -> dict | None:
 def typed(result: dict) -> tuple[dict, list[dict]]:
     """(labels, dropped): a parsed reply's labels with every field of the type the output format gives it
     (label/harness.py typed_labels, which a reply parsed before it was written never went through), and what was left
-    out for breaking the format ({"field", "row"?, "why"} per field or row). The run's own output is unchanged."""
-    from board.label_projection import project
-    return project(result.get("labels") if isinstance(result.get("labels"), dict) else {}, result.get("config"))
+    out for breaking the format ({"field", "row"?, "why"} per field or row), and a goal the operator's larger work built
+    on read as reached rather than undone (board/label_projection.py hold_built_on_goal), as a reply read now is. The
+    run's own output is unchanged."""
+    from board.label_projection import hold_built_on_goal, project
+    labels, dropped = project(result.get("labels") if isinstance(result.get("labels"), dict) else {}, result.get("config"))
+    return hold_built_on_goal(labels), dropped
 
 
 # the fields of the output format whose plain words are plural (the key events are, the timeline is), and the fields
