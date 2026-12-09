@@ -1,6 +1,6 @@
 """The board: every episode's cameras synced to its annotation, with the dataset's issue profile and filters.
 
-    python -m board serve --board BOARD --clips CLIPS [--port 8896] [--title "Data Dashboard"] [--header FILE]
+    python -m board serve --board BOARD --clips CLIPS [--port 8896] [--title "Argus by Pantheon"] [--header FILE]
 
 One Python file, no framework: a threaded HTTP server and a single page (INDEX_HTML below). It reads the
 episode files in BOARD/qa (board/build.py writes them) and plays the per-episode clips in CLIPS
@@ -1378,7 +1378,7 @@ def _encode_and_publish(key, out, name, cams, probes, t0, t1, client=None):
 
 
 PORT = 8896
-PAGE_TITLE = "Data Dashboard"
+PAGE_TITLE = "Argus by Pantheon"
 DICTIONARY_JOB = None                # local editing requires an explicit upload root
 HERE = Path.cwd().resolve()           # the episode files (set by main from --board)
 MP4_DIR = HERE / "clips"              # the clips (set by main from --clips)
