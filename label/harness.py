@@ -631,9 +631,10 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
             last = (f"HTTP 200 carrying error {e.code}" if isinstance(e, ErrorInReply) else f"HTTP {e.code}") + f": {text[:300]}"
             if flex and e.code in TRANSIENT_STATUS:
                 tier.note_rejection()
-            if paced and in_flight_full(e.code, text):
+            if url == OPENROUTER_URL and in_flight_full(e.code, text):
                 # the account's in-flight budget is full: nothing ran and the key is not spent, so wait as for a rate
-                # limit and send again (read as out of credit, it retired every key of a busy account)
+                # limit and send again, at either tier (read as out of credit, it retired every key of a busy account;
+                # the standard tier holds the same account's budget, so flex never falls back for it)
                 if rate_limited(e.code, e.headers, text):
                     continue
                 raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=e.code,

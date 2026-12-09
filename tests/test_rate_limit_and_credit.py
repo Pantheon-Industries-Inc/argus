@@ -206,3 +206,14 @@ def test_a_request_larger_than_the_whole_budget_is_still_out_of_credit(monkeypat
     with pytest.raises(harness.KeyExhausted) as raised:
         harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)
     assert len(sent) == 1 and slept == [] and raised.value.out_of_credit
+
+
+def test_a_full_in_flight_budget_waits_at_the_flex_tier_too(monkeypatch):
+    from label import tier
+    tier.configure('flex', True)
+    try:
+        sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, IN_FLIGHT_402), OK)
+        assert harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)['choices']
+        assert len(sent) == 2 and len(slept) == 1 and 30 <= slept[0] <= 60
+    finally:
+        tier.configure(None, False)
