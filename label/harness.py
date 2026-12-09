@@ -91,6 +91,17 @@ OPENAI_PRICES = {"gpt-6-astra": ((1.0e-5, 1.0e-6, 5.0e-5), (2.0e-5, 2.0e-6, 7.5e
                  "gpt-6.2-astra": ((8.0e-6, 4.0e-7, 4.0e-5), (1.6e-5, 8.0e-7, 6.0e-5)),
                  "gpt-6.2-sol": ((2.0e-6, 1.0e-7, 1.0e-5), (4.0e-6, 2.0e-7, 1.5e-5))}
 LONG_PROMPT_TOKENS = 272000
+# OpenRouter bills a prompt's uncached tokens as a cache write, at 1.25 times the input list price (gpt-6.2-sol: $2.50
+# per million against $2.00), so a bound priced at the list rate could fall short of a call it holds.
+CACHE_WRITE_MULTIPLIER = 1.25
+# Image tokens for a listed OpenAI model, as a multiple of estimate_image_tokens. gpt-6.2-sol billed 2,113, 1,268, 1,921
+# and 687 tokens for images the estimate put at 2,031, 1,246, 1,853 and 707 (at most 4% over), so 1.25 still covers it.
+IMAGE_ESTIMATE_MARGIN = 1.25
+# A final call first asks for this much answer, plus its effort's reasoning room (policy.output_limit), never more than
+# --max-tokens, and reserves exactly that. GPT-6.2 Sol at high effort wrote 11,366 to 14,039 output tokens on four
+# React-lerobot episodes and at most 13,934 on 40 teleop and egocentric ones, so 32,000 is over twice the most seen. A
+# reply cut off there is sent again at the full --max-tokens (auto_resend), which then reserves the full limit.
+FINAL_ANSWER_TOKENS = 24000
 
 # Requests carry at most 500 images, and at most me.image_limit_bytes(model) of images as the provider counts them
 # (50MB, or 30MB for anthropic/ models; label/episode.py steps the cell width down to fit).
@@ -347,10 +358,11 @@ def _retry_after(headers, attempt: int) -> float:
 # (CLIENT_TIMEOUT_RESENDS): OpenRouter bills the tokens a cut-off generation wrote, and that charge is settled at what
 # OpenRouter billed (resolve_unanswered_charges) and held against the cap before the second send.
 # Each attempt that may have been billed keeps its charge in the unit's billing history and against the cap, as an
-# explicit --retry-received does; past the bound only --retry-received sends it again. A reply cut at the output limit
-# and a complete annotation are never resent automatically. A reply whose only gap is a face issue without its times
-# is resent within the same bound, since the face blur needs them and a second sample of the same request usually
-# gives them (label/completeness.py face_gaps). Any other reply the model wrote that does not parse or lacks work its
+# explicit --retry-received does; past the bound only --retry-received sends it again. A reply cut at --max-tokens
+# and a complete annotation are never resent automatically; one cut at a first output limit below it is
+# (FINAL_ANSWER_TOKENS). A reply whose only gap is a face issue without its times is resent within the same
+# bound, since the face blur needs them and a second sample of the same request usually gives them
+# (label/completeness.py face_gaps). Any other reply the model wrote that does not parse or lacks work its
 # request asked for is resent once (MODEL_REPLY_RESENDS), with what was wrong with it appended to the request
 # (resend_note): on staging, GPT-6.2 Sol left the timeline of 3 of 7 episodes of one dataset empty and wrote a full
 # one for the other 4, so a second ask usually gives the missing work. The resend is our cost, held against the same
@@ -416,13 +428,20 @@ def dispatched_attempts(record: dict) -> int:
 
 def auto_resend(record: dict) -> str | None:
     """Why to send this unit again, while it has been sent at most AUTO_RESENDS times, or None: a provider failure,
-    a connection our client found dead, or a reply whose only gap is a face issue without its times
-    (label/completeness.py face_gaps), each named as what it was. Any other reply the model wrote that is not a usable
-    annotation is sent again while it has been sent at most MODEL_REPLY_RESENDS times (resend_note)."""
+    a connection our client found dead, a reply cut off at a first output limit below --max-tokens
+    (final_output_limit), or a reply whose only gap is a face issue without its times (label/completeness.py
+    face_gaps), each named as what it was. Any other reply the model wrote that is not a usable annotation is sent
+    again while it has been sent at most MODEL_REPLY_RESENDS times (resend_note)."""
     failure = provider_failure(record)
     ours = None if failure else client_timeout(record)
     why = f'provider failure: {failure}' if failure else f'our client closed a dead connection: {ours}' if ours else None
     bound = min(AUTO_RESENDS, CLIENT_TIMEOUT_RESENDS) if ours else AUTO_RESENDS
+    sent_limit = record.get('final_output_limit') if isinstance(record, dict) else None
+    full_limit = ((record.get('input_identity') or {}).get('settings') or {}).get('max_tokens') \
+        if isinstance(record, dict) else None
+    if why is None and type(sent_limit) is int and type(full_limit) is int and sent_limit < full_limit \
+            and reply_truncated(record):
+        why = f'the reply reached its first output limit of {sent_limit} tokens; sending it at the full {full_limit}'
     if why is None and isinstance(record, dict) and not record.get('dry_run') and record.get('response') is not None \
             and not reply_truncated(record):
         from label.completeness import FACE_GAP
@@ -1077,7 +1096,8 @@ def episode_cost(result: dict) -> float:
 
 def final_cost_bound(content: list, max_tokens: int, *, model=DEFAULT_MODEL, require_known_pricing=True,
                      pricing_quote=None) -> float:
-    """Reserve a generous input allowance and the full output limit before dispatch."""
+    """Reserve a generous input allowance, priced as a cache write, and the output limit sent (max_tokens) before
+    dispatch."""
     if pricing_quote is not None:
         if pricing_quote.get('model') != model:
             raise ValueError('pricing quote does not match the requested model')
@@ -1100,15 +1120,26 @@ def final_cost_bound(content: list, max_tokens: int, *, model=DEFAULT_MODEL, req
             raw = base64.b64decode(part['image_url']['url'].split(',', 1)[1])
             with Image.open(io.BytesIO(raw)) as image:
                 images += estimate_image_tokens(*image.size)
-    # an upper bound on the prompt's tokens (a token is at least one byte, images at four times their estimate)
-    prompt_bound = text_bytes + 4 * images + 1024
+    # an upper bound on the prompt's tokens (a token is at least one byte, images at IMAGE_ESTIMATE_MARGIN times their
+    # estimate), every one of them priced as a cache write
+    prompt_bound = text_bytes + IMAGE_ESTIMATE_MARGIN * images + 1024
     # The long-context rates apply only from LONG_PROMPT_TOKENS prompt tokens, so a prompt bounded below that is
     # billed at the standard rates, input and output alike. Reserving the long rates for it held half again too much.
     if prompt_bound < LONG_PROMPT_TOKENS:
         price_in, price_out = rates[0][0], rates[0][2]
     else:
         price_in, price_out = max(t[0] for t in rates), max(t[2] for t in rates)
+    price_in *= CACHE_WRITE_MULTIPLIER
     return math.ceil((prompt_bound * price_in + max_tokens * price_out) * 1_000_000) / 1_000_000
+
+
+def final_output_limit(max_tokens: int, reasoning: str, fields: dict) -> int:
+    """The output limit a final call sends and reserves: FINAL_ANSWER_TOKENS plus the effort's reasoning room, at most
+    max_tokens, or the full max_tokens once an earlier send of this unit was cut off (finish_reason length)."""
+    history = fields.get('final_cost_history') or []
+    if any(isinstance(attempt, dict) and reply_truncated(attempt) for attempt in history):
+        return max_tokens
+    return min(max_tokens, policy.output_limit(FINAL_ANSWER_TOKENS, reasoning))
 
 
 def persist_final_claim(path: Path, claim: dict) -> None:
@@ -1157,6 +1188,11 @@ def _settled_generation_cost(data) -> float | None:
 # How long to wait, in turn, for OpenRouter to publish the record of a generation whose reply was cut off, before a
 # batch ends with its hold. The record appears seconds after the generation finishes; a missing one may only be late.
 GENERATION_RECORD_WAITS_S = (5.0, 15.0, 40.0)
+# How long, in turn and 15min in all, a capped batch waits for OpenRouter to publish the records of calls whose
+# replies were cut off before it refuses work on the cap. OpenRouter goes on generating after our client loses the
+# reply: a GPT-6.2 Sol call on React-lerobot cut off at IncompleteRead finished 222s after it started and billed
+# $0.241, while its hold of $0.747 refused the resend 30s after the drop, before the record appeared.
+LOST_REPLY_WAITS_S = (30.0,) * 30
 
 
 def resolve_unanswered_charges(out_dir: Path, keys, *, lookup=None, names=None) -> dict:
@@ -1819,6 +1855,8 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
     """Send one request (or, in a dry run, record exactly what would be sent) and write the result. retry_note, when
     given, is appended to the request as its last text (resend_note) and kept in config.retry_note."""
     fields = {**fields, **(_billing_fields(out_path) if 'final_cost_history' not in fields else {})}
+    # the output limit this unit's final call sends and reserves (final_output_limit)
+    limit = final_output_limit(max_tokens, reasoning, fields)
     def verify_inputs():
         saved = fields.get('input_identity')
         if saved is None:
@@ -1873,7 +1911,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
                     'no_reply': 'Inspection refresh requested; earlier receipts retained in billing history.'})
             selection_dispatch = reserve_selection
             if reserve_selection is not None and settle_selection is not None:
-                final_floor = final_cost_bound(content, max_tokens, model=model,
+                final_floor = final_cost_bound(content, limit, model=model,
                                                require_known_pricing=require_known_pricing,
                                                **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}))
 
@@ -1956,7 +1994,9 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
                     **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}))
             analysis_dispatch = reserve_selection
             if callable(reserve_selection) and callable(settle_selection):
-                analysis_final_floor = analysis_reserve(content)
+                analysis_final_floor = final_cost_bound(content, limit, model=model,
+                    require_known_pricing=require_known_pricing,
+                    **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}))
                 def analysis_dispatch(amount):
                     if not reserve_selection(amount + analysis_final_floor):
                         return False
@@ -1998,21 +2038,21 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
             # what a paid run reserves for this final call, and the least any final call can reserve (its output limit,
             # with no prompt at all), since routing and evidence selection change the prompt; review refuses a cap up
             # front only when it cannot cover even that, never one that routing would make fit
-            result['request']['final_cost_bound_usd'] = final_cost_bound(content, max_tokens, model=model)
-            result['request']['final_cost_floor_usd'] = final_cost_bound([], max_tokens, model=model)
+            result['request']['final_cost_bound_usd'] = final_cost_bound(content, limit, model=model)
+            result['request']['final_cost_floor_usd'] = final_cost_bound([], limit, model=model)
         write_atomic(out_path, result)
         return result
     if retry_note:
         # after every cached part, so the resend still reads the first request's prompt cache
         content = [*content, {'type': 'text', 'text': retry_note}]
         fields['config']['retry_note'] = retry_note
-    bound = final_cost_bound(content, max_tokens, model=model, require_known_pricing=require_known_pricing,
+    bound = final_cost_bound(content, limit, model=model, require_known_pricing=require_known_pricing,
                              **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}))
     claim_path = Path(out_path).with_name(f'noreply_{Path(out_path).name}')
     fields['config']['request_images']['dispatch_status'] = 'dispatch_claimed'
     claim = {"episode_dir": str(ep_dir), "model": model, "reasoning_effort": reasoning, **fields,
              "parse_ok": False, "no_reply": "final model call has no verified response",
-             "final_dispatch_outcome": "claimed", "final_reserved_usd": bound}
+             "final_dispatch_outcome": "claimed", "final_reserved_usd": bound, "final_output_limit": limit}
     if reserve_final is None:
         persist_final_claim(claim_path, claim)
     else:
@@ -2030,7 +2070,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
         persist_final_claim(claim_path, claim)
     t_start = time.time()
     try:
-        resp = call_model_once(content, model, reasoning, api_key, max_tokens, timeout,
+        resp = call_model_once(content, model, reasoning, api_key, limit, timeout,
             **({'pricing_quote': pricing_quote} if pricing_quote is not None else {}),
             on_generation_id=record_generation)
     except DispatchError as error:
@@ -2079,8 +2119,9 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
         # The reply is billed: hold its real cost, not its upper bound, so later calls see the true allowance.
         settle_final(received_cost)
     if finish == "length":
-        # the output hit max_tokens, so the JSON is cut off: keep what came back beside the outputs (never as an
-        # episode_*.json), then fail. Paid retry requires --retry-received for this episode.
+        # the output hit its limit, so the JSON is cut off: keep what came back beside the outputs (never as an
+        # episode_*.json), then fail. A cut below --max-tokens is sent again at the full limit (auto_resend); one at
+        # the full limit needs --retry-received for this episode.
         raw_usage = resp.get("usage")
         usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
         cost, source = _verified_final_cost(usage, model)
@@ -2089,7 +2130,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
         # with every field of the request, so the board shows the episode's checks and undecodable stretches beside
         # the cut-off reply (board/to_board.py label_failed)
         failed = {"episode_dir": str(ep_dir), "model": model, "reasoning_effort": reasoning, **fields,
-                  "finish_reason": finish, **_served(resp), "usage": usage, "content_tail": text[-4000:],
+                  "finish_reason": finish, "final_output_limit": limit, **_served(resp), "usage": usage, "content_tail": text[-4000:],
                   "reasoning_tail": (msg.get("reasoning") or "")[-8000:],
                   'response': copy.deepcopy(resp), 'response_text': text}
         if cost is None:
@@ -2097,7 +2138,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
                           usage_reported=raw_usage)
         write_atomic(Path(out_path).with_name(f"failed_{Path(out_path).name}"), failed)
         claim_path.unlink(missing_ok=True)
-        raise Truncated(f"response truncated (finish_reason=length) at max_tokens={max_tokens}", episode_cost(failed))
+        raise Truncated(f"response truncated (finish_reason=length) at {limit} output tokens", episode_cost(failed))
     # an unparseable or incomplete reply is recorded as it came; the run sends it again once with what was wrong
     # (auto_resend, resend_note)
     labels, parse_ok = read_reply(text, fields)
@@ -2575,6 +2616,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     spend_lock = threading.Condition()
     pending = {}
     stopping = threading.Event()
+    lost_reply_waits = list(LOST_REPLY_WAITS_S)
 
     def allowance(ep, amount):
         # Only live dispatches can release a temporary reservation. Settled costs and
@@ -2588,7 +2630,20 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
             if stopping.is_set():
                 raise InterruptedError('Label execution interrupted before dispatch')
             if not any(value > 0 for owner, value in pending.items() if owner != ep):
-                return False, waited
+                # Nothing in flight can release a hold, but a call whose reply was cut off may still be billed less
+                # than it holds: count each such call at what OpenRouter billed, waiting for records not yet
+                # published (LOST_REPLY_WAITS_S), before refusing on the cap.
+                if dry or not lost_reply_waits:
+                    return False, waited
+                settled = resolve_unanswered_charges(out_dir, keys)
+                spent['usd'] -= settled['released_usd']
+                if settled['released_usd'] > 0:
+                    continue
+                if not settled['pending']:
+                    return False, waited
+                spend_lock.wait(lost_reply_waits.pop(0))
+                waited = True
+                continue
             spend_lock.wait()
             waited = True
         return True, waited
