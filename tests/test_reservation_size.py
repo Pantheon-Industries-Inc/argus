@@ -27,14 +27,14 @@ def png(w, h):
 
 def test_the_default_model_reserves_its_formula_for_a_standard_prompt():
     # 30,000 text bytes and one 512x384 image (16 x 12 patches: 282.88 tokens, 1,131.52 bound): 32,155.52 prompt
-    # tokens at $10/M and 8,000 output tokens at $50/M is $0.3215552 + $0.40
+    # tokens at $8/M and 8,000 output tokens at $40/M is $0.25724416 + $0.32
     content = [{'type': 'text', 'text': 'x' * 30_000}, png(512, 384)]
-    assert harness.DEFAULT_MODEL == 'openai/gpt-6-astra'
-    assert harness.final_cost_bound(content, 8_000) == pytest.approx(0.721556, abs=1e-6)
+    assert harness.DEFAULT_MODEL == 'openai/gpt-6.2-astra'
+    assert harness.final_cost_bound(content, 8_000) == pytest.approx(0.577245, abs=1e-6)
 
 
 def test_the_default_model_reserves_its_formula_for_a_long_prompt():
-    # 300,000 text bytes put the bound past 272,000 tokens: 301,024 prompt tokens at $20/M and 8,000 output tokens at
-    # $75/M is $6.02048 + $0.60
+    # 300,000 text bytes put the bound past 272,000 tokens: 301,024 prompt tokens at $16/M and 8,000 output tokens at
+    # $60/M is $4.816384 + $0.48
     content = [{'type': 'text', 'text': 'x' * 300_000}]
-    assert harness.final_cost_bound(content, 8_000) == pytest.approx(6.62048, abs=1e-6)
+    assert harness.final_cost_bound(content, 8_000) == pytest.approx(5.296385, abs=1e-6)

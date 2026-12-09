@@ -138,7 +138,7 @@ def fake_answer(entries, *, usage=None):
     answer = json.dumps({"entries": entries})
     def fake(content, model, reasoning, api_key, max_tokens, timeout):
         assert all(part["type"] == "text" for part in content)
-        assert model == "openai/gpt-6-sol" and reasoning == "low"
+        assert model == "openai/gpt-6.2-sol" and reasoning == "low"
         return {"choices": [{"message": {"content": answer}}], "usage": usage or {"cost": .001}}
     return fake
 

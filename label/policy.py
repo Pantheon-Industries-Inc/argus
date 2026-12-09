@@ -4,8 +4,13 @@ from __future__ import annotations
 import math
 
 VERSION = 1
-ASTRA = 'openai/gpt-6-astra'
+ASTRA = 'openai/gpt-6.2-astra'
+SOL = 'openai/gpt-6.2-sol'
 SOL61 = 'openai/gpt-6.1-sol'
+# Every Astra keeps medium reasoning by default, and every Sol from 6.1 on samples at least once a second, so a job
+# saved with an earlier default resumes with the settings it was labelled with.
+ASTRAS = frozenset(('gpt-6-astra', ASTRA.split('/')[-1]))
+DENSE_SOLS = frozenset((SOL61.split('/')[-1], SOL.split('/')[-1]))
 PERIODS = {'teleop_arms': 1.5, 'handheld_gripper': 1.0, 'ego_head': 0.5}
 # The task modes a policy saved before the tasks format names. Every request now asks for a list of tasks
 # (label/prompts.py fixed_instructions), so a new policy names none. A saved mode, or one a replay passes from a saved
@@ -90,10 +95,10 @@ def resolve(ctx: dict, *, model: str | None = None, reasoning: str | None = None
     model = model or saved.get('model') or ASTRA
     if not isinstance(model, str) or not model.strip():
         raise ValueError('model must be a nonempty identifier')
-    sol = model.split('/')[-1] == SOL61.split('/')[-1]
+    sol = model.split('/')[-1] in DENSE_SOLS
     prior_reasoning = saved.get('reasoning') if saved.get('model') == model else None
     # Astra defaults to medium reasoning, every other model to high
-    astra = model.split('/')[-1] == ASTRA.split('/')[-1]
+    astra = model.split('/')[-1] in ASTRAS
     reasoning = reasoning or prior_reasoning or ('medium' if astra else 'high')
     if reasoning not in REASONING_TOKENS:
         raise ValueError('unsupported reasoning effort')
@@ -110,7 +115,7 @@ def resolve(ctx: dict, *, model: str | None = None, reasoning: str | None = None
     else:
         period = 1.0 if sol and rig != 'ego_head' else PERIODS[rig]
     if sol and period > 1.0:
-        raise ValueError('GPT-6.1 Sol requires at least 1 sample per second')
+        raise ValueError('GPT-6.1 Sol and later require at least 1 sample per second')
     # a source's declaration (ctx task_mode or sessions, prepare/annotations.py) is provenance only
     mode = task_mode or saved.get('task_mode')
     if mode is not None and mode not in TASK_MODES:
@@ -158,10 +163,10 @@ def effective(ctx: dict) -> dict:
 
 def add_arguments(parser) -> None:
     """Shared optional controls; omitted values inherit source policy or defaults."""
-    parser.add_argument('--model', default=None, help='model identifier (default openai/gpt-6-astra)')
+    parser.add_argument('--model', default=None, help=f'model identifier (default {ASTRA})')
     parser.add_argument('--reasoning', default=None, help='reasoning effort (default medium for Astra, high for every other model)')
     parser.add_argument('--sample-fps', type=float, default=None,
-                        help='optional sampling override; GPT-6.1 Sol defaults to at least 1 FPS')
+                        help='optional sampling override; GPT-6.1 Sol and later default to at least 1 FPS')
     parser.add_argument('--dataset-note', default=None, help='dataset description supplied as recording context')
     parser.add_argument('--inspection', choices=INSPECTION_MODES, default=None,
                         help='paid evidence selection before each annotation: auto (default) for a recording with a '

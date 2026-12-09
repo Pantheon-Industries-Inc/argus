@@ -28,15 +28,15 @@ from pathlib import Path
 
 from board.label_projection import SEVERITY_RANK
 from checks import label_consistency
-from label.harness import PRICE_IN, DEFAULT_MODEL, annotation_record, billing_view
+from label.harness import PRICE_IN, DEFAULT_MODEL, OPENAI_PRICES, annotation_record, billing_view
 from label.receipts import billing_summary
 from prepare.frame_rate import episode_seconds
 
 HERE = Path(__file__).resolve().parent
 RIGS = ("teleop", "handheld", "ego")
 SEV = SEVERITY_RANK
-# the provider's prompt cache: a read costs a tenth of the input price, a write 1.25 times it
-CACHE_READ, CACHE_WRITE = 0.1 * PRICE_IN, 1.25 * PRICE_IN
+# the provider's prompt cache: a read at the default model's cached-input price, a write at 1.25 times its input price
+CACHE_READ, CACHE_WRITE = OPENAI_PRICES[DEFAULT_MODEL.split('/', 1)[-1]][0][1], 1.25 * PRICE_IN
 def literal_pattern(term: str, *, plural=False):
     """Literal words/phrases, with an explicit optional regular s plural for held objects."""
     suffix = 's?' if plural and not term.lower().endswith('s') else ''
