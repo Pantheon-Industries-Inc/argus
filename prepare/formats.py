@@ -3296,22 +3296,26 @@ LEROBOT_MOTOR_CLAMP_TOLERANCE = 1e-4      # far below the 0.088 degree step of a
 def lerobot_recorded_extremes(root: dict, feature: str) -> list[np.ndarray]:
     """Every per-episode min and max of a LeRobot vector feature that the dataset's own episode metadata records
     (stats/<feature>/min in a v3.0 meta/episodes row, the nested stats object of a v2.1 episodes_stats.jsonl row)."""
+    from prepare.annotations import EpisodeMetadata
     out = []
-    for files in (root.get("episode_metadata") or {}).values():
-        for rows in files.values():
-            for claim in rows:
-                fields = claim.get("fields") if isinstance(claim, dict) else None
-                if not isinstance(fields, dict):
-                    continue
-                nested = ((fields.get("stats") or {}).get(feature) or {}) if isinstance(fields.get("stats"), dict) else {}
-                for stat in ("min", "max"):
-                    value = fields.get(f"stats/{feature}/{stat}", nested.get(stat) if isinstance(nested, dict) else None)
-                    try:
-                        array = np.asarray(value, dtype=float).reshape(-1)
-                    except (TypeError, ValueError):
-                        continue
-                    if array.size:
-                        out.append(array)
+    metadata = root.get("episode_metadata") or {}
+    if isinstance(metadata, EpisodeMetadata):
+        every = metadata.fields(("stats", f"stats/{feature}/min", f"stats/{feature}/max"))
+    else:
+        every = (claim.get("fields") if isinstance(claim, dict) else None
+                 for files in metadata.values() for rows in files.values() for claim in rows)
+    for fields in every:
+        if not isinstance(fields, dict):
+            continue
+        nested = ((fields.get("stats") or {}).get(feature) or {}) if isinstance(fields.get("stats"), dict) else {}
+        for stat in ("min", "max"):
+            value = fields.get(f"stats/{feature}/{stat}", nested.get(stat) if isinstance(nested, dict) else None)
+            try:
+                array = np.asarray(value, dtype=float).reshape(-1)
+            except (TypeError, ValueError):
+                continue
+            if array.size:
+                out.append(array)
     return out
 
 
@@ -3327,6 +3331,9 @@ def lerobot_motor_range(state, names, roles, units, rig, *, action=None, action_
     degrees = joint_degrees(state, names, roles, units, rig)
     if degrees is None or degrees["basis"] != "readings":
         return None
+    # every recorded episode's extremes are read only here: a callable defers that read for the joints it decides
+    extremes = extremes() if callable(extremes) else extremes
+    action_extremes = action_extremes() if callable(action_extremes) else action_extremes
 
     def peaks(readings, recorded):
         values = [np.asarray(readings, dtype=float)[:, columns]] if readings is not None else []
@@ -3446,8 +3453,8 @@ def lerobot_physical_state(state, action, rig, names, roles, features, columns, 
         root = root or {}
         motor = lerobot_motor_range(
             state, names, roles, units, rig, action=action, action_names=action_names,
-            extremes=[] if columns else lerobot_recorded_extremes(root, "observation.state"),
-            action_extremes=[] if action_columns else lerobot_recorded_extremes(root, "action"),
+            extremes=[] if columns else (lambda: lerobot_recorded_extremes(root, "observation.state")),
+            action_extremes=[] if action_columns else (lambda: lerobot_recorded_extremes(root, "action")),
             version=str(root.get("version") or ""))
         prepared = motor_range_state(state, names, roles, units, rig, motor) if motor is not None else None
         if prepared is not None:
@@ -6383,18 +6390,23 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
         reads["unassigned_metadata"] = unassigned
         for claim in unassigned:
             metadata_failure(reads, Path(claim["source"]), claim["why"])
-    for owner, files in owned.items():
+    from prepare.annotations import owner_fields, owner_sources
+    for owner in owned:
         values, malformed = [], False
-        for path, rows in files.items():
+        files = owner_sources(owned, owner)
+        # only an annotation table's instruction columns are read: building every owner's whole claims took 170s
+        # for lerobot/droid_1.0.1's first meta/episodes table, none of whose 331 columns this reads
+        notes = [path for path in files if "annotat" in Path(path).name]
+        texts = owner_fields(owned, owner, ANNOT_TEXT_COLS) if notes else {}
+        for path in files:
             if reads is not None:
                 reads["metadata_read"].add(Path(path).resolve())
-            if "annotat" not in Path(path).name:
-                continue
-            for row in rows:
+        for path in notes:
+            for fields in texts[path]:
                 for col in ANNOT_TEXT_COLS:
-                    if col not in row["fields"]:
+                    if col not in fields:
                         continue
-                    value = scalar(row["fields"][col])
+                    value = scalar(fields[col])
                     if isinstance(value, str) and value.strip():
                         values.append(value.strip())
                         sources.add(Path(path).relative_to(meta.parent).as_posix())
@@ -6517,16 +6529,17 @@ def read_root(rdir: Path, rel: str) -> dict:
         _episodes_v3(root, rdir, data_v3, vids_v3)
     else:
         _episodes_v2(root, rdir, data_v2, vids_v2)
+    from prepare.annotations import owner_fields, owner_sources
     for episode in root["episodes"]:
-        claims = [claim["fields"]["tasks"] for path, rows in root["episode_metadata"].get(episode["eidx"], {}).items()
-                  if not names_annotation(Path(path).name) for claim in rows if "tasks" in claim["fields"]]
+        claims = [fields["tasks"] for path, rows in owner_fields(root["episode_metadata"], episode["eidx"], ("tasks",)).items()
+                  if not names_annotation(Path(path).name) for fields in rows if "tasks" in fields]
         if len(claims) > 1:
             tasks = [[t.strip() for t in (x if isinstance(x, list) else [x]) if isinstance(t, str) and t.strip()]
                      for x in claims]
             if any(x != tasks[0] for x in tasks[1:]):
                 episode["tasks"] = []
                 root["instruction_conflicts"].add(episode["eidx"])
-                for path in root["episode_metadata"][episode["eidx"]]:
+                for path in owner_sources(root["episode_metadata"], episode["eidx"]):
                     metadata_failure(root, Path(path), f"episode {episode['eidx']} has competing tasks; "
                                      "all original claims are retained without an inferred instruction")
     if annotated and root["episodes"]:
@@ -6651,6 +6664,18 @@ def no_video_note(root: dict, rdir: Path, data_files: list[Path]) -> None:
 PACKED_UNALIGNED = "its packed videos could not be lined up with this episode's frames"
 
 
+def _episode_list_columns(p: Path) -> list[str] | None:
+    """The columns of a v3 meta/episodes table that the episode list reads: all but the per-episode statistics
+    (stats/...), which are most of the table (310 of lerobot/droid_1.0.1's 331 columns) and which annotations reads
+    itself. None (every column) when the schema does not read, so the whole read names the error as before."""
+    import pyarrow.parquet as pq
+    try:
+        names = pq.read_schema(p).names
+    except Exception:  # noqa: BLE001 - the read that follows names it
+        return None
+    return [c for c in names if not c.startswith("stats/")]
+
+
 def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path]) -> None:
     import pandas as pd
     info, where = root["info"] or {}, (f" in {root['rel']}" if root["rel"] else "")
@@ -6659,7 +6684,7 @@ def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
     for p in parts:
         try:
             with allow_quiet(quiet_allowance(p.stat().st_size)):     # one native read of the whole file
-                rows = pd.read_parquet(p).to_dict("records")
+                rows = pd.read_parquet(p, columns=_episode_list_columns(p)).to_dict("records")
             root["metadata_read"].add(p.resolve())
         except Exception as error:  # noqa: BLE001 - pyarrow on upload bytes raises many types; named by metadata_failure
             metadata_failure(root, p, plain_error(error))
@@ -7149,7 +7174,8 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     retain_metadata(ctx, root, df, data_path)
     if df is None or not len(df):
         return
-    from prepare.annotations import BOOKKEEPING_COLUMNS, annotation_spans, language_spans, original, resolved_labels
+    from prepare.annotations import (BOOKKEEPING_COLUMNS, annotation_spans, language_spans, original, owner_fields,
+                                      resolved_labels)
     tables = scoped_index_tables(Path(root["dir"]) / "meta", df.columns, read_jsonl)
     failures = {path: original(table) for (column, path), table in tables.items() if column is None}
     owned = {column for column, _ in tables if column is not None}
@@ -7179,9 +7205,9 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     elif language and complete_language and len(set(language)) == 1 and not (
             root.get("annotated", {}).get(owner) or any(
                 isinstance(task, str) and task.strip()
-                for rows in root.get("episode_metadata", {}).get(owner, {}).values() for claim in rows
-                for task in (claim["fields"].get("tasks") if isinstance(claim["fields"].get("tasks"), list)
-                             else [claim["fields"].get("tasks")]))):
+                for rows in owner_fields(root.get("episode_metadata", {}), owner, ("tasks",)).values() for fields in rows
+                for task in (fields.get("tasks") if isinstance(fields.get("tasks"), list)
+                             else [fields.get("tasks")]))):
         ctx["instruction"] = language[0]
         ctx["instruction_note"] = "This instruction is constant recorded frame language in the episode data."
     if language and (not complete_language or len(set(language)) > 1):
