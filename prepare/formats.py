@@ -7273,9 +7273,9 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
             # whole twice in each episode's context before), and the whole table stays at its source path
             table_notes.setdefault(path, {})[column] = episode_index_table(table, own_indices(df, column))
             if table["issues"]:
-                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; the recorded "
-                          "fields and conflicting rows for this episode's indices are retained as uploader notes.",
-                          source=str(path))
+                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; the rows this "
+                          "episode's frames point to are retained as uploader notes, and the whole table stays "
+                          "at its source path.", source=str(path))
     # a column that holds one text over the whole episode (task_index read through tasks.jsonl, a constant language
     # column) is a claim about the whole episode, never a step of it (label/task_claims.py): the instruction when the
     # episode has none, else a second claim beside it; its recorded span, with its source and rows, stays under
