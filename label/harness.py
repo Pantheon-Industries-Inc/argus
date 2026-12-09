@@ -729,7 +729,10 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
                   settle_final=None,
                   sample_fps=None, task_mode=None, dataset_note=None, require_known_pricing=False,
                   inspection_refresh_id=None, inspection=None, allow_unverified_fees=False, imu=None,
-                  depth_pictures=None, retry_note=None) -> dict:
+                  depth_pictures=None, retry_note=None, assemble_only=False) -> dict:
+    """Label one episode: build its request, send it and write its record. assemble_only returns the request it would
+    send (content, image bytes, record fields, pricing quote, evidence access) without sending it or writing anything,
+    for a grouped request (label/groups.py, label_group)."""
     context = json.loads((Path(ep_dir) / 'context.json').read_text())
     resolved = policy.resolve(context, model=model, reasoning=reasoning, sample_fps=sample_fps,
                               task_mode=task_mode, dataset_note=dataset_note, inspection=inspection,
@@ -814,6 +817,10 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
     if dry_run:
         # why this episode will or will not pay for an evidence selection, counted by review before it spends
         fields['inspection'] = req.get('inspection_reason')
+    if assemble_only:
+        return {'content': req['content'], 'img_bytes': req['image_bytes'], 'fields': fields,
+                'evidence_access': req['evidence_access'], 'pricing_quote': pricing_quote,
+                'piece': bool(context.get('piece')), 'routed': bool(route.get('routed'))}
     return _call_and_record(ep_dir, out_path, req["content"], req["image_bytes"], fields, model=model,
                             reasoning=reasoning, api_key=api_key, max_tokens=max_tokens, timeout=timeout,
                             dry_run=dry_run, prompt_text=req["prompt"], evidence_access=req["evidence_access"],
@@ -1284,6 +1291,10 @@ def resolve_unanswered_charges(out_dir: Path, keys, *, lookup=None, names=None) 
                 unresolved += 1
                 pending += 1
                 continue
+            share = group_share(invoice)
+            if share is not None:
+                # one grouped request answers several episodes; each claim holds its own share (label/groups.py)
+                cost *= share
             hold = invoice.get('final_reserved_usd')
             released += (float(hold) if type(hold) in (int, float) else 0.0) - cost
             data = found[generation]
@@ -1295,6 +1306,17 @@ def resolve_unanswered_charges(out_dir: Path, keys, *, lookup=None, names=None) 
         if changed:
             write_atomic(path, record)
     return {'resolved': resolved, 'released_usd': released, 'unresolved': unresolved, 'pending': pending}
+
+
+def group_share(invoice: dict) -> float | None:
+    """This episode's share of a grouped request's charge (label/groups.py), or None for a request of its own."""
+    group = invoice.get('group') if isinstance(invoice, dict) else None
+    share = group.get('share') if isinstance(group, dict) else None
+    if share is None:
+        return None
+    if type(share) not in (int, float) or not math.isfinite(share) or not 0 < share <= 1:
+        raise ValueError('saved group share is invalid')
+    return float(share)
 
 
 def has_dispatch_receipt(record: dict) -> bool:
@@ -2229,10 +2251,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
     if cost is None:
         result.update(final_dispatch_outcome="unverified", final_reserved_usd=bound,
                       usage_reported=raw_usage)
-    if 'camera_observations' in labels:
-        result['camera_observations'] = bind_camera_observations(labels['camera_observations'], fields)
-        result['camera_observations']['provenance'] = {'model': result.get('model_served') or model,
-            'generation_id': result.get('generation_id'), 'method': 'same episode annotation request'}
+    _bind_observations(result, labels, fields, model=model, method='same episode annotation request')
     from label import sensor_evidence as se
     request_doc = fields.get("sensor_evidence")
     routes = se.route_findings(labels, inspection=evidence_access is not None,
@@ -2282,6 +2301,201 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
     if labels.get('_incomplete'):
         print(f"INCOMPLETE {Path(ep_dir).name}: {'; '.join(labels['_incomplete'])}", file=sys.stderr, flush=True)
     return result
+
+
+def _bind_observations(result: dict, labels: dict, fields: dict, *, model: str, method: str) -> None:
+    if 'camera_observations' in labels:
+        result['camera_observations'] = bind_camera_observations(labels['camera_observations'], fields)
+        result['camera_observations']['provenance'] = {'model': result.get('model_served') or model,
+            'generation_id': result.get('generation_id'), 'method': method}
+
+
+GROUP_METHOD = 'grouped episode annotation request'
+
+
+def label_group(members: list, assembled: dict, *, model: str, reasoning: str, api_key: str, max_tokens: int,
+                timeout: int, reserve=None, settle=None, require_known_pricing=False) -> dict:
+    """Send several episodes' requests as one (label/groups.py) and write each episode's own record.
+
+    members: (episode folder, output path) pairs; assembled: each episode's label_episode(assemble_only=True). Every
+    member gets a claim holding its share of the request's bound before dispatch, then its own record: the labels
+    read from its own object in the reply (read_reply, as for a request of its own), its share of the billed usage, and
+    the request's whole usage under group. Returns {episode name: its record, or None when the reply gave it nothing
+    usable}; such a member's file says why and carries its share of the charge, and the caller labels it alone. A
+    dispatch that fails raises, as _call_and_record does, with every member's claim saying what is known."""
+    from label import groups, grids as input_grids
+    ids = [Path(ep).name for ep, _ in members]
+    paths = {Path(ep).name: (Path(ep), Path(out)) for ep, out in members}
+    contents = {n: assembled[n]['content'] for n in ids}
+    content = groups.content(ids, contents)
+    n_images = sum(1 for c in content if c.get('type') == 'image_url')
+    img_bytes = sum(assembled[n]['img_bytes'] for n in ids)
+    if n_images > MAX_IMAGES or img_bytes * IMAGE_SIZE_INFLATION > me.image_limit_bytes(model):
+        raise RuntimeError(f'grouped request of {len(ids)} episodes exceeds the image caps; refusing to send')
+    quote = assembled[ids[0]].get('pricing_quote')
+    quote_kw = {'pricing_quote': quote} if quote is not None else {}
+    share = groups.shares({n: assembled[n]['fields']['config']['timesteps_s'][-1] for n in ids})
+    limit = min(max_tokens, policy.output_limit(groups.answer_tokens(len(ids)), reasoning))
+    gid = uuid.uuid4().hex
+    group = {'version': groups.VERSION, 'id': gid, 'members': ids, 'n_images': n_images, 'output_limit': limit}
+    fields = {}
+    for n in ids:
+        f = copy.deepcopy(assembled[n]['fields'])
+        saved = f.get('input_identity')
+        settings = saved['settings']
+        selected = settings['annotation_policy']
+        current = input_identity(paths[n][0], model=model, reasoning=reasoning, max_tokens=max_tokens,
+            cell_w=settings['cell_w'], example_dir=f.get('example_dir'), sample_fps=selected.get('sample_fps'),
+            task_mode=selected.get('task_mode'), dataset_note=selected.get('dataset_note'),
+            inspection=policy.inspection_mode(selected), imu=policy.imu_mode(selected),
+            depth_pictures=policy.depth_pictures_mode(selected))
+        if not same_input_identity(saved, current) or any(item.get('missing') for item in current['source_proof']):
+            raise RuntimeError(f'{n}: request inputs changed during assembly; no grouped annotation was dispatched.')
+        # each episode's receipt names its own images, so its request can be rebuilt and checked on its own
+        f.setdefault('config', {})['request_images'] = input_grids.receipt(contents[n],
+            {**f, 'model': model, 'reasoning_effort': reasoning})
+        f['group'] = {**group, 'share': share[n]}
+        fields[n] = f
+    bound = final_cost_bound(content, limit, model=model, require_known_pricing=require_known_pricing, **quote_kw)
+    claims = {n: {'episode_dir': str(paths[n][0]), 'model': model, 'reasoning_effort': reasoning, **fields[n],
+                  'parse_ok': False, 'no_reply': 'grouped final model call has no verified response',
+                  'final_dispatch_outcome': 'claimed', 'final_reserved_usd': bound * share[n],
+                  'final_output_limit': limit} for n in ids}
+    for n in ids:
+        claims[n]['config']['request_images']['dispatch_status'] = 'dispatch_claimed'
+
+    def claim_path(n):
+        out = paths[n][1]
+        return out.with_name(f'noreply_{out.name}')
+
+    def write_claims(**update):
+        for n in ids:
+            claims[n].update(update)
+            persist_final_claim(claim_path(n), claims[n])
+    if reserve is not None:
+        try:
+            reserve(bound)
+        except SpendCap as error:
+            for n in ids:
+                claims[n]['config']['request_images']['dispatch_status'] = 'not_dispatched'
+                write_atomic(claim_path(n), {**claims[n], 'no_reply': str(error),
+                                             'final_dispatch_outcome': 'not dispatched', 'final_reserved_usd': 0.0})
+            raise
+    write_claims()
+    t_start = time.time()
+    try:
+        resp = call_model_once(content, model, reasoning, api_key, limit, timeout, **quote_kw,
+                               on_generation_id=lambda generation_id: write_claims(final_generation_id=generation_id))
+    except DispatchError as error:
+        for n in ids:
+            if error.verified_unpaid:
+                claims[n]['config']['request_images']['dispatch_status'] = 'not_dispatched'
+                write_atomic(claim_path(n), {**claims[n], 'final_dispatch_outcome': 'not dispatched',
+                    'final_reserved_usd': 0.0, 'no_reply': f'grouped final request was not billed ({str(error)[:200]})'})
+            else:
+                claims[n]['config']['request_images']['dispatch_status'] = 'outcome_unknown'
+                write_atomic(claim_path(n), {**claims[n], 'final_dispatch_outcome': 'unverified',
+                    'no_reply': f'{type(error).__name__}: {error}',
+                    **({'no_reply_kind': 'client_timeout'} if error.client_timeout else {})})
+        raise
+    except Exception as error:
+        for n in ids:
+            claims[n]['config']['request_images']['dispatch_status'] = 'outcome_unknown'
+            write_atomic(claim_path(n), {**claims[n], 'final_dispatch_outcome': 'unverified',
+                                         'no_reply': f'{type(error).__name__}: {error}'})
+        raise
+    elapsed = time.time() - t_start
+    choice = (resp.get('choices') or [{}])[0]
+    finish = choice.get('finish_reason') or choice.get('native_finish_reason')
+    msg = choice.get('message') or {}
+    text = msg.get('content') or ''
+    raw_usage = resp.get('usage') if isinstance(resp.get('usage'), dict) else {}
+    cost, cost_source = _verified_final_cost(dict(raw_usage), model)
+    if cost is not None and settle is not None:
+        settle(cost)
+    completion_details = raw_usage.get('completion_tokens_details')
+    ptd = raw_usage.get('prompt_tokens_details') if isinstance(raw_usage.get('prompt_tokens_details'), dict) else {}
+    whole = {'prompt_tokens': raw_usage.get('prompt_tokens'), 'completion_tokens': raw_usage.get('completion_tokens'),
+             'reasoning_tokens': completion_details.get('reasoning_tokens') if isinstance(completion_details, dict)
+             else None, 'cached_tokens': ptd.get('cached_tokens'), 'cost_usd': cost, 'cost_source': cost_source,
+             'latency_s': round(elapsed, 1), 'reply_chars': len(text), 'finish_reason': finish,
+             **_served(resp)}
+
+    def scaled(value, n):
+        return round(value * share[n]) if type(value) in (int, float) else None
+
+    def own_usage(n):
+        return {'prompt_tokens': scaled(whole['prompt_tokens'], n),
+                'completion_tokens': scaled(whole['completion_tokens'], n),
+                'reasoning_tokens': scaled(whole['reasoning_tokens'], n),
+                'est_cost_usd': cost * share[n] if cost is not None else None, 'cost_source': cost_source,
+                'cached_tokens': scaled(whole['cached_tokens'], n), 'cache_write_tokens': None,
+                'latency_s': whole['latency_s'], 'share_of_group': share[n]}
+    why = None
+    per = {}
+    if finish == 'length':
+        why = f'the grouped reply was cut off at its output limit of {limit} tokens'
+    elif reply_error(resp) is not None:
+        why = f'the provider returned an error in the grouped reply ({reply_error(resp)})'
+    else:
+        try:
+            per = groups.split(_load_reply(text)[0], ids, TIMELINE_COLUMNS)
+        except (ValueError, TypeError, AttributeError) as error:
+            why = f'the grouped reply did not parse ({error})'
+    results = {}
+    for n in ids:
+        ep_dir, out_path = paths[n]
+        f = fields[n]
+        f['group'] = {**f['group'], 'usage': whole}
+        own = per.get(n)
+        if own is None:
+            # billing only: the charge this episode carries into the request it is then sent alone with
+            f['config']['request_images']['dispatch_status'] = 'response_received'
+            reason = why or 'the grouped reply gave this episode no object'
+            record = {**claims[n], **f, 'no_reply': f'{reason}; it is labelled on its own',
+                      'final_dispatch_outcome': 'received' if cost is not None else 'unverified',
+                      'final_reserved_usd': 0.0 if cost is not None else bound * share[n],
+                      'usage': own_usage(n), **({'group_reply_tail': text[-2000:]} if why else {})}
+            write_atomic(claim_path(n), record)
+            results[n] = None
+            continue
+        own_text = groups.text_for(own)
+        labels, parse_ok = read_reply(own_text, f)
+        f['config']['request_images']['dispatch_status'] = 'response_received'
+        own_resp = copy.deepcopy(resp)
+        own_resp['choices'] = [{**choice, 'message': {**msg, 'content': own_text}}]
+        own_resp['usage'] = {**raw_usage, 'cost': cost * share[n] if cost is not None else raw_usage.get('cost'),
+                             'share_of_group': share[n]}
+        result = {'episode_dir': str(ep_dir), 'model': model, 'reasoning_effort': reasoning, **f,
+                  'provider': 'openrouter' if is_openrouter_key(api_key) else 'openai', **_served(resp),
+                  'finish_reason': finish, 'parse_ok': parse_ok, 'labels': labels,
+                  'response': own_resp, 'response_text': own_text, 'usage': own_usage(n)}
+        if cost is None:
+            result.update(final_dispatch_outcome='unverified', final_reserved_usd=bound * share[n],
+                          usage_reported=raw_usage)
+        _bind_observations(result, labels, f, model=model, method=GROUP_METHOD)
+        # a grouped episode has no sensor evidence and no inspection (groups.ineligible), so of _call_and_record's
+        # evidence binding only the routing of findings the reply wrote anyway applies
+        from label import sensor_evidence as se
+        routes = se.route_findings(labels, inspection=False, sensor_evidence=False)
+        if routes['unbound'] or routes['routed']:
+            result['sensor_evidence'] = {**se.empty_doc(), 'provenance': {
+                'model': result.get('model_served') or model, 'generation_id': result.get('generation_id'),
+                'method': GROUP_METHOD}}
+            se.keep_routing(result['sensor_evidence'], routes)
+        if msg.get('reasoning'):
+            result['reasoning_text'] = msg['reasoning'][:20000]
+        from label import hand_visibility
+        hand_visibility.attach(result, hand_visibility.episode_length(ep_dir))
+        write_atomic(out_path, result)
+        claim_path(n).unlink(missing_ok=True)
+        results[n] = result
+    labelled = sum(1 for r in results.values() if r is not None)
+    cost_text = f'cost=${cost:.3f}' if cost is not None else f'reserved=${bound:.3f} cost=unverified'
+    print(f"[group {ids[0]}..{ids[-1]}] episodes={len(ids)} images={n_images} in={whole['prompt_tokens']} "
+          f"out={whole['completion_tokens']} {cost_text} {elapsed:.0f}s labelled={labelled}"
+          + (f' ({why})' if why else ''), flush=True)
+    return results
 
 
 def _video_cards(result, out_path, *, model, reasoning, api_key, timeout, pricing_quote, require_known_pricing,
@@ -2438,7 +2652,7 @@ def run_batch(episodes: list[Path], out_dir: Path, *, execution_lease_fd=None, s
 
 def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurrency: int, force: bool,
               max_spend: float = 0.0, output_path: Path | None = None,
-              retry_received: list[str] | None = None, **label_kw) -> int:
+              retry_received: list[str] | None = None, group_short_episodes: int = 0, **label_kw) -> int:
     """Resume verified outputs and reserve each call within this invocation's allowance."""
     if not math.isfinite(max_spend) or max_spend < 0:
         raise ValueError('spend allowance must be finite and nonnegative')
@@ -2881,6 +3095,15 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                          **({'no_reply_kind': kind} if kind else {}),
                          "parse_ok": False, "no_reply": why})
 
+    if group_short_episodes and not dry and not stopping.is_set():
+        g_done, g_cost, todo = _label_in_groups(
+            todo, out_for, label_kw=label_kw, pool=pool, concurrency=concurrency, max_spend=max_spend,
+            fresh=lambda ep: ep.name not in auto_resent and ep.name not in retry_received
+            and billing_record(out_dir, out_for(ep).name) is None,
+            allowance=allowance, spend_lock=spend_lock, spent=spent, pending=pending,
+            max_episodes=group_short_episodes)
+        done += g_done
+        total_cost += g_cost
     ex = ThreadPoolExecutor(max_workers=concurrency)
     warm = cache_warmup(todo, concurrency=concurrency, dry=dry)
     futures = [ex.submit(work, ep) for ep in warm]
@@ -2947,6 +3170,125 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     return 1 if failed or cap_refused else 0
 
 
+def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, fresh, allowance, spend_lock, spent,
+                     pending, max_episodes):
+    """Label the short episodes of todo several to a request (label/groups.py, label_group) and return (episodes labelled,
+    their cost, the episodes still to label one at a time): every episode that is not fresh (sent before), not
+    eligible, alone in its group, or that its group's reply left without a usable annotation. One reservation holds
+    the whole request's bound and is settled at its billed cost."""
+    from label import groups, route
+    if route.enabled():
+        print('grouping off: resolution routing chooses each episode\'s request on its own', flush=True)
+        return 0, 0.0, todo
+    kw = {k: v for k, v in label_kw.items() if k != 'dry_run'}
+    candidates = [ep for ep in todo if fresh(ep)]
+    try:
+        key = pool.take() if candidates else None
+    except CreditExhausted:
+        key = None
+    if key is None:
+        return 0, 0.0, todo
+
+    def assemble(ep):
+        try:
+            got = label_episode(ep, out_for(ep), api_key=key, assemble_only=True,
+                                require_known_pricing=max_spend > 0, **kw)
+        except Exception as error:  # noqa: BLE001 - an episode whose request cannot be built is labelled alone
+            return ep, None, f'{type(error).__name__}: {error}'
+        why = groups.ineligible({'evidence_access': got['evidence_access'], 'content': got['content']},
+                                {**got['fields'], 'piece': got['piece']})
+        return ep, got, why
+    assembled, alone = {}, []
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
+        for ep, got, why in ex.map(assemble, candidates):
+            if why is None:
+                assembled[ep.name] = got
+    by_name = {ep.name: ep for ep in todo}
+    members = []
+    for name, got in assembled.items():
+        images = [c for c in got['content'] if c.get('type') == 'image_url']
+        chosen = got['fields']['annotation_policy']
+        members.append((name, groups.shared_key(got['content']) + chosen['model'] + chosen['reasoning'],
+                        got['fields']['config']['timesteps_s'][-1],
+                        len(images), got['img_bytes']))
+    plan = [g for g in groups.plan(members, max_images=MAX_IMAGES,
+                                   max_bytes=me.image_limit_bytes(kw['model']) / IMAGE_SIZE_INFLATION,
+                                   max_episodes=max_episodes) if len(g) > 1]
+    if not plan:
+        return 0, 0.0, todo
+    print(f'grouping: {sum(len(g) for g in plan)} short episode(s) in {len(plan)} request(s), '
+          f'{len(todo) - sum(len(g) for g in plan)} labelled one at a time', flush=True)
+    done, cost_total, again = 0, 0.0, []
+    lock = threading.Lock()
+
+    def send(names):
+        nonlocal done, cost_total
+        owner = ('group', names[0])
+        reserved = [0.0]
+
+        def reserve(amount):
+            with spend_lock:
+                allowed, _ = allowance(owner, amount)
+                if not allowed:
+                    raise SpendCap(f'grouped request reserve ${amount:.2f} exceeds remaining spend cap')
+                spent['usd'] += amount
+                reserved[0] = amount
+                pending[owner] = amount
+
+        def settle(cost):
+            with spend_lock:
+                spent['usd'] += cost - reserved[0]
+                reserved[0] = cost
+                pending[owner] = 0.0
+                spend_lock.notify_all()
+
+        def release():
+            with spend_lock:
+                spent['usd'] -= reserved[0]
+                reserved[0] = 0.0
+                spend_lock.notify_all()
+        try:
+            chosen = assembled[names[0]]['fields']['annotation_policy']
+            results = label_group([(by_name[n], out_for(by_name[n])) for n in names], assembled,
+                                  model=chosen['model'], reasoning=chosen['reasoning'],
+                                  api_key=key, max_tokens=kw.get('max_tokens', 64000), timeout=kw['timeout'],
+                                  reserve=reserve, settle=settle, require_known_pricing=max_spend > 0)
+        except SpendCap as error:
+            print(f'GROUP {names[0]}..{names[-1]}: {error}; its episodes go one at a time', file=sys.stderr, flush=True)
+            results = {}
+        except DispatchError as error:
+            if error.verified_unpaid:
+                release()
+            print(f'GROUP {names[0]}..{names[-1]}: {error}; its episodes go one at a time', file=sys.stderr, flush=True)
+            results = {}
+        except Exception as error:  # noqa: BLE001 - each member's file says what is known; they go one at a time
+            print(f'GROUP {names[0]}..{names[-1]}: {type(error).__name__}: {error}; its episodes go one at a time',
+                  file=sys.stderr, flush=True)
+            results = {}
+        finally:
+            with spend_lock:
+                pending.pop(owner, None)
+                spend_lock.notify_all()
+        with lock:
+            for n in names:
+                r = results.get(n)
+                if r is not None and r.get('parse_ok') is True and annotation_complete(r):
+                    done += 1
+                    cost_total += episode_cost(r)
+                else:
+                    again.append(by_name[n])
+    with ThreadPoolExecutor(max_workers=max(1, min(concurrency, len(plan)))) as ex:
+        # the first request alone, so the shared instructions are in the provider's cache for the rest
+        list(ex.map(send, plan[:1]))
+        list(ex.map(send, plan[1:]))
+    grouped = {n for g in plan for n in g}
+    rest = [ep for ep in todo if ep.name not in grouped] + sorted(again, key=lambda ep: ep.name)
+    if again:
+        print(f'grouping: {len(again)} episode(s) without a usable annotation from their group, labelled one at a '
+              'time', flush=True)
+    return done, cost_total, rest
+
+
 def cache_variant(ep: Path) -> tuple | None:
     """The facts in an episode's context.json that choose its shared instructions (label/prompts.py
     fixed_instructions): the rig, a whole-body robot, an instruction and timed steps. Episodes with the same variant send
@@ -2995,6 +3337,7 @@ def inherited_review_lease(folder: Path) -> int | None:
 
 
 def main() -> int:
+    from label import groups
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--episode-dir", type=Path, help="label one episode")
@@ -3040,6 +3383,9 @@ def main() -> int:
                     help="send requests to a model whose search fee no cap can limit, with a warning, and stop at the first "
                          "reply that counts a search (default: refuse them; label/pricing.py)")
     ap.add_argument("--dry-run", action="store_true", help="build and record every request without calling the model")
+    ap.add_argument("--group-short-episodes", nargs="?", type=int, const=groups.GROUP_EPISODES, default=0,
+                    metavar="N", help="send fresh short episodes up to N to a request (5 when N is left out), each "
+                                      "still recorded and checked on its own (label/groups.py); off by default")
     args = ap.parse_args()
 
     keys = get_keys() or (["dry-run"] if args.dry_run else [])
@@ -3082,7 +3428,8 @@ def main() -> int:
         episodes = episodes[:args.limit]
     return run_batch(episodes, args.out_dir, keys=keys, concurrency=args.concurrency,
                      force=args.force, max_spend=args.max_spend, retry_received=args.retry_received,
-                     execution_lease_fd=inherited_review_lease(args.out_dir), **label_kw)
+                     execution_lease_fd=inherited_review_lease(args.out_dir),
+                     group_short_episodes=args.group_short_episodes, **label_kw)
 
 
 if __name__ == "__main__":
