@@ -77,7 +77,8 @@ PREPARED_CONTEXT = PREPARED_CONTEXT | {'represented_source_members', 'annotation
 def reader_projection_identity(ctx):
     """Hash the reader values this episode exposes to inspection requests."""
     from board.public_export import reader_context_field, reader_annotation_projection
-    projected = {name: reader_context_field(name, value) for name, value in ctx.items()}
+    from prepare.formats import recorded_context
+    projected = {name: reader_context_field(name, value) for name, value in recorded_context(ctx).items()}
     projected['uploader_annotation'] = reader_annotation_projection(
         ctx.get('uploader_annotation'), ctx.get('uploader_notes')) or ctx.get('uploader_annotation')
     return hashlib.sha256(packed(projected).encode()).hexdigest()
@@ -652,11 +653,16 @@ class Access:
     def refresh(self):
         self.fields = {}
         ctx = self.ep['context']
+        from prepare.formats import absent_columns, recorded_context
         for kind in ('state', 'action'):
             a = self.ep.get(kind)
             if a is not None and a.size:
                 name = native_field_name(ctx, kind, kind)
-                proof = ctx.get('state_contract') or {}
+                # the arm as recorded: a five-joint arm's held joint is no column the model can read
+                held = absent_columns(ctx.get('state_contract'), kind)
+                if held and a.ndim == 2:
+                    a = np.delete(a, held, axis=1)
+                proof = recorded_context(ctx).get('state_contract') or {}
                 if kind == 'action':
                     proof = proof.get('action') or {}
                 from prepare.state_contract import action_semantics
@@ -712,7 +718,7 @@ class Access:
             self.fields[ident]['public']['available_modes'] = ['images', 'regions']
         from board.public_export import reader_context_field, reader_annotation_projection
         duplicate_annotation = reader_annotation_projection(ctx.get('uploader_annotation'), ctx.get('uploader_notes')) is not None
-        for name, value in ctx.items():
+        for name, value in recorded_context(ctx).items():
             if name in ('data_dictionary', 'mcap_field_inventory', 'table_field_inventory', 'represented_source_members'):
                 continue
             if name == 'uploader_annotation' and duplicate_annotation:

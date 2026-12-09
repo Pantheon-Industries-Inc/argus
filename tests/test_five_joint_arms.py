@@ -34,10 +34,14 @@ def _arm_rows(n: int, arms: int, rng) -> np.ndarray:
     return np.stack(cols, axis=1) + rng.normal(0, 0.01, (n, 6 * arms))
 
 
-def _prepared(tmp: Path, names: list[str], rows: np.ndarray):
+def _prepared(tmp: Path, names: list[str], rows: np.ndarray, action: bool = False):
     root = tmp / "ds"
-    _lerobot(root, {0: {"observation.state": list(rows.astype(np.float32))}},
-             feats={"observation.state": {"dtype": "float32", "shape": [len(names)], "names": names}})
+    cols = {"observation.state": list(rows.astype(np.float32))}
+    feats = {"observation.state": {"dtype": "float32", "shape": [len(names)], "names": names}}
+    if action:
+        cols["action"] = list((rows + 0.5).astype(np.float32))
+        feats["action"] = {"dtype": "float32", "shape": [len(names)], "names": names}
+    _lerobot(root, {0: cols}, feats=feats)
     rep = f.convert(root, "teleop_arms", tmp / "eps", "t", 900)
     ep = tmp / "eps" / rep["episodes"][0]["episode_id"]
     from label import episode as me
@@ -71,6 +75,55 @@ def test_an_episode_of_five_joint_arms_joins_the_kinematic_checks(tmp_path, name
     from checks import capture_qc
     out = capture_qc.canonical_states(e)
     assert out["shape_ok"] and out["kind"] == "joints" and out["valid"][:, 6].all()
+
+
+@pytest.mark.parametrize("names,arms", [(SO101, 1), (BIMANUAL, 2)])
+def test_no_reader_sees_the_held_joint(tmp_path, names, arms):
+    """The held joint exists for the checks alone. The data dictionary (a download, and the dictionary every label
+    carries) and the fields and context the labelling model inspects describe each arm as recorded, five joints and a
+    gripper, with no held column, name or record, while the prepared state the checks read keeps it."""
+    rows = _arm_rows(30, arms, np.random.default_rng(2))
+    ep, e = _prepared(tmp_path, names, rows, action=True)
+    ctx = e["context"]
+    padded = np.asarray(e["state"])
+    assert padded.shape[1] == 7 * arms and f.absent_columns(ctx["state_contract"]) == [7 * g + 5 for g in range(arms)]
+    assert f.absent_columns(ctx["state_contract"], "action") == [7 * g + 5 for g in range(arms)]
+    recorded = padded[:, [c for c in range(7 * arms) if c % 7 != 5]]
+    from label import dictionary
+    inv = dictionary.inventory([ep])
+    assert f.ABSENT_JOINT not in json.dumps(inv)
+    fields = {x["kind"]: x for x in inv["fields"] if x["kind"] in ("state", "action")}
+    assert fields["state"]["shape"] == [6 * arms] and fields["state"]["names"] == names
+    assert fields["action"]["shape"] == [6 * arms]
+    # the summary is of the recorded values alone: a column of zeros would pull the mean and spread
+    assert fields["state"]["summary"]["mean"] == pytest.approx(float(recorded.mean()), rel=1e-6)
+    assert fields["state"]["summary"]["standard_deviation"] == pytest.approx(float(recorded.std()), rel=1e-6)
+    view = f.recorded_context(ctx)
+    assert view["state_contract"]["names"] == names and "absent_joints" not in view["state_contract"]
+    assert view["state_contract"]["action"]["names"] == names
+    assert view["state_contract"]["unit_conversion"]["columns"] == [c for g in range(arms) for c in range(6 * g, 6 * g + 5)]
+    assert all(len(view["state_contract"][k]) == 6 * arms for k in ("units", "value_roles"))
+    identities = [view["state_identity"]] if "state_identity" in view else view["state_identities"]
+    assert [n for item in identities for n in item["names"]] == names and f.ABSENT_JOINT not in json.dumps(view)
+    from label import evidence_access as ea
+    access = ea.Access(e)
+    assert f.ABSENT_JOINT not in json.dumps([x["public"] for x in access.fields.values()], default=str)
+    inspectable = {x["public"]["name"]: x["value"] for x in access.fields.values()
+                   if x["public"]["kind"] in ("context", "metadata")}
+    assert "state_contract" in inspectable and f.ABSENT_JOINT not in json.dumps(inspectable, default=str)
+    state = next(x["value"] for x in access.fields.values() if x["public"]["name"] == "state")
+    assert np.array_equal(state, recorded)
+    action = next(x["value"] for x in access.fields.values() if x["public"]["name"] == "action")
+    assert action.shape == (30, 6 * arms)
+    # the prepared arrays, which the checks read, are unchanged
+    assert np.asarray(e["state"]).shape[1] == 7 * arms
+
+
+def test_a_contract_with_no_held_joint_is_read_as_it_is():
+    contract = {"names": ["a", "b"], "units": ["rad", None], "unit_conversion": {"columns": [0]}}
+    ctx = {"state_contract": contract, "state_identity": {"names": ["a", "b"]}}
+    assert f.absent_columns(contract) == [] and f.recorded_contract(contract) is contract
+    assert f.recorded_context(ctx) is ctx
 
 
 def test_other_layouts_keep_their_own_reading():

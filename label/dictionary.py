@@ -106,6 +106,20 @@ def _array(path, key=None):
         return list(shape), str(dtype), numbers
 
 
+def _array_without(path, key, columns):
+    """_array of an NPZ member with the given columns of each row left out (the held joints of a five-joint arm,
+    prepare/formats.py absent_columns): its shape and numbers are those of the recorded columns."""
+    with zipfile.ZipFile(path) as archive, archive.open(key + ".npy") as stream:
+        a = np.lib.format.read_array(stream)
+    if a.dtype.kind not in "biuf" or a.ndim != 2:
+        raise ValueError("not a real numeric table")
+    a = np.delete(a, columns, axis=1)
+    numbers, rows = _Numbers(), max(1, CHUNK_VALUES // max(1, a.shape[1]))
+    for start in range(0, len(a), rows):
+        numbers.add(a[start:start + rows].ravel())
+    return list(a.shape), str(a.dtype), numbers
+
+
 def _relative(value, ep):
     if isinstance(value, str):
         for root in (str(ep.parent), str(ep.parent.resolve())):
@@ -210,9 +224,9 @@ def inventory(episodes: list[Path]) -> dict:
             aggregates.setdefault(ident, [])
         return ident
 
-    def numeric(ep, meta, kind, path, file, key):
+    def numeric(ep, meta, kind, path, file, key, held=()):
         try:
-            full_shape, dtype, numbers = _array(ep / file, key)
+            full_shape, dtype, numbers = _array_without(ep / file, key, held) if held else _array(ep / file, key)
             shape = full_shape[1:] if full_shape else []
             recorded = meta.get("shape", meta.get("record_shape"))
             if isinstance(recorded, list) and math.prod(recorded) == math.prod(shape):
@@ -252,6 +266,9 @@ def inventory(episodes: list[Path]) -> dict:
 
     for ep in sorted(map(Path, episodes), key=lambda p: p.name):
         ctx = json.loads((ep / "context.json").read_text())
+        from prepare.formats import absent_columns, recorded_context
+        # the state and context as recorded: a five-joint arm's held joint is described nowhere
+        contract, as_recorded = ctx.get("state_contract"), recorded_context(ctx)
         source = ctx.get("source") or {}
         claimed = {"state.npz": set(), "signals.npz": set()}
         # prepare keeps an unsupported state twice: its columns as signals and its raw rows in a state.npz archive
@@ -271,10 +288,10 @@ def inventory(episodes: list[Path]) -> dict:
                         present = "action" in source
                     if not present:
                         continue
-                identity = ctx.get("state_identity") or {}
-                names = ctx.get(kind + "_names") or (identity.get("names") if kind == "state" else []) or []
+                identity = as_recorded.get("state_identity") or {}
+                names = as_recorded.get(kind + "_names") or (identity.get("names") if kind == "state" else []) or []
                 if kind == "state" and not names:
-                    names = [name for item in ctx.get("state_identities", []) for name in item.get("names", [])]
+                    names = [name for item in as_recorded.get("state_identities", []) for name in item.get("names", [])]
                 meta = {"name": source.get(kind) or kind, "names": names, "source": source.get(kind),
                         "rate_hz": ctx.get("recorded_rate_hz")}
                 from prepare.state_contract import action_semantics
@@ -282,7 +299,7 @@ def inventory(episodes: list[Path]) -> dict:
                 if semantics:
                     meta['recorded_role'] = semantics['role']
                     meta['action_semantics'] = semantics
-                numeric(ep, meta, kind, kind, "state.npz", kind)
+                numeric(ep, meta, kind, kind, "state.npz", kind, absent_columns(contract, kind))
                 claimed["state.npz"].add(kind)
         for i, meta in enumerate(ctx.get("signals") or []):
             file = meta.get("file") or "signals.npz"
@@ -342,7 +359,7 @@ def inventory(episodes: list[Path]) -> dict:
                 meta["source"] = meta.get("camera_key") or meta.get("packed") or "sources.json#" + view
             add(ep, meta.get("name") or _relative(view, ep), "camera", [meta.get("height"), meta.get("width")],
                 meta.get("pix_fmt"), meta, "cameras/" + _pointer_key(view))
-        for key, value in sorted(ctx.items()):
+        for key, value in sorted(as_recorded.items()):
             if key in DERIVED_CONTEXT:
                 continue
             if key in ("signals", "cameras", "source", "state_names", "action_names", "state_identity", "state_identities",

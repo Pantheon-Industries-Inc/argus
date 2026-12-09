@@ -18,7 +18,8 @@ with a side and wrist, hand or gripper is that side's mounted camera, and the be
 overhead, front) is the scene camera; up to three others are sent too (extra1 to extra3), the other eye of a stereo
 camera and any beyond those are listed in context["source"]["unused_cameras"]. The state is
 observation.state and the action is action, used when there are 7 values per arm or gripper (6 joints plus
-gripper for teleop arms, x y z roll pitch yaw plus opening for handheld grippers); any other layout is labelled
+gripper for teleop arms, x y z roll pitch yaw plus opening for handheld grippers), or an arm's values are named as
+five joints and a gripper (SO-100, SO-101, Koch); any other layout is labelled
 from the video alone and the context says so. The instruction is the episode's task text.
 
 Writes EPISODES/episode_<index>/ with context.json, sources.json (pointing at the dataset's own mp4s), state.npz,

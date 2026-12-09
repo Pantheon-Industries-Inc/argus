@@ -2541,6 +2541,76 @@ def with_absent_joints(readings, names, roles, units, rig):
     return padded, _absent_joint_names([str(x) for x in names]), out_roles, out_units, record
 
 
+# The held joint exists only so the checks can read seven values per arm. Everything a reader sees (the data
+# dictionary, the fields and context the labelling model inspects, and so the labels and downloads built from them)
+# describes the arm as recorded, five joints and a gripper: these views leave the held columns out.
+def absent_columns(contract, kind: str = "state") -> list[int]:
+    """The prepared columns with_absent_joints inserted into the state (kind "state") or into its action (kind
+    "action", the same columns when the action was padded with it), read from the state contract; [] for none."""
+    held = contract.get("absent_joints") if isinstance(contract, dict) else None
+    columns = held.get("columns") if isinstance(held, dict) else None
+    if not isinstance(columns, list) or not all(type(c) is int and c >= 0 for c in columns):
+        return []
+    if kind == "state":
+        return sorted(set(columns))
+    names, action = contract.get("names"), contract.get("action")
+    own = action.get("names") if isinstance(action, dict) else None
+    if not isinstance(names, list) or not isinstance(own, list):
+        return []
+    return sorted({c for c in columns if c < len(own) and c < len(names) and own[c] == names[c]})
+
+
+def _recorded_columns(part: dict, held: list[int]) -> None:
+    """Drop the held columns from one contract part's per-column lists and renumber its unit conversion, in place."""
+    width = len(part.get("names") or [])
+    kept = [c for c in range(width) if c not in held]
+    for key in ("names", "units", "value_roles"):
+        if isinstance(part.get(key), list) and len(part[key]) == width:
+            part[key] = [part[key][c] for c in kept]
+    conversion = part.get("unit_conversion")
+    if isinstance(conversion, dict) and isinstance(conversion.get("columns"), list):
+        conversion["columns"] = [kept.index(c) for c in conversion["columns"] if c in kept]
+
+
+def recorded_contract(contract):
+    """The state contract as the recording has it: no absent_joints record, and no held column in the per-column lists
+    or unit conversion of the state or its action. A contract with no held column is returned unchanged."""
+    held = absent_columns(contract)
+    if not held:
+        return contract
+    out = json.loads(json.dumps(contract))
+    out.pop("absent_joints", None)
+    _recorded_columns(out, held)
+    action_held = absent_columns(contract, "action")
+    if isinstance(out.get("action"), dict) and action_held:
+        _recorded_columns(out["action"], action_held)
+    return out
+
+
+def recorded_context(ctx: dict) -> dict:
+    """A copy of ctx as a reader sees the recording: its state contract by recorded_contract, and the held joints'
+    names gone from its state identities and value names. ctx itself when no column was held."""
+    contract = ctx.get("state_contract")
+    held = absent_columns(contract)
+    if not held:
+        return ctx
+    names = contract.get("names") or []
+    absent = {names[c] for c in held if c < len(names)}
+    def without(value):
+        return [n for n in value if n not in absent] if isinstance(value, list) else value
+    def identity(item):
+        return {**item, "names": without(item["names"])} if isinstance(item, dict) and "names" in item else item
+    out = {**ctx, "state_contract": recorded_contract(contract)}
+    for key in ("state_names", "action_names"):
+        if key in out:
+            out[key] = without(out[key])
+    if "state_identity" in out:
+        out["state_identity"] = identity(out["state_identity"])
+    if isinstance(out.get("state_identities"), list):
+        out["state_identities"] = [identity(item) for item in out["state_identities"]]
+    return out
+
+
 def state_units(metadata: dict, names: list[str] | None, dims: int) -> list[str | None]:
     """Resolve per-value declared units, retaining conflicts as unsupported units."""
     aliases = {"radian": "rad", "radians": "rad", "meter": "m", "meters": "m",
