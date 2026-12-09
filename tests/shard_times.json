@@ -141,6 +141,7 @@
  "tests/test_lerobot_describe.py": 2.0,
  "tests/test_lerobot_export.py": 0.6,
  "tests/test_lerobot_metadata_inspection.py": 2.0,
+ "tests/test_lerobot_motor_range.py": 1.5,
  "tests/test_live_board.py": 1.0,
  "tests/test_mcap_fields.py": 0.2,
  "tests/test_measured_bounds.py": 0.0,
