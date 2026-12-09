@@ -25,7 +25,7 @@ GROUP_EPISODE_MAX_S = 60.0
 # A group's footage and members: 450s is the part length a long recording is cut into (label/policy.py part_max_s).
 GROUP_MAX_S = 450.0
 # Five to a request is the default: on 20 UMI clips, ten to a request called a red triangular block a binder clip in
-# two runs of four, which neither five to a request nor one request per episode did in seven runs between them.
+# three of five runs, which neither five to a request (two runs) nor one request per episode (four runs) did.
 GROUP_EPISODES = 5
 # The answer a grouped request asks room for, per episode: ten short UMI episodes wrote at most 2,351 output tokens
 # each with reasoning, so this is over three times that. The harness caps it at --max-tokens.
