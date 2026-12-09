@@ -26,6 +26,8 @@ if (args[0] === '--sensor') {
   const what = new Function(piece('fmtT') + piece('placementText') + piece('snWhat') + 'return snWhat;')();
   process.stdout.write(JSON.stringify({once: what({dims: 6, act: true, units_undeclared: true, rests_and_rises: true,
                                                    spans: [[10.9, 17.2]]}),
+                                       blip: what({dims: 2, act: false, units_undeclared: true, rests_and_rises: true,
+                                                   spans: [[8.21, 8.24], [9.0, 9.5]]}),
                                        clipped: what({dims: 1, unit: 'N', touch: true, spans: [],
                                                       sampling: {method: 'bucket extrema', extrema_complete: false}})}));
   process.exit(0);

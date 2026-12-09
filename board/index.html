@@ -5385,7 +5385,9 @@ function snWhat(s) {
   w += '.';
   // when it is active (a touch, or a signal that rests and rises: label/signals.py), from its spans away from rest
   const spans = (s.touch || s.rests_and_rises) ? (s.spans || []).filter(x => Array.isArray(x) && x.length > 1) : [];
-  const when = x => `from ${fmtT(Number(x[0]))} to ${fmtT(Number(x[1]))}`;
+  // a span too short to show two different times at 0.1s reads as one moment
+  const when = x => fmtT(Number(x[0])) === fmtT(Number(x[1])) ? `at ${fmtT(Number(x[0]))}`
+    : `from ${fmtT(Number(x[0]))} to ${fmtT(Number(x[1]))}`;
   if (spans.length === 1) w += ` Active once, ${when(spans[0])}.`;
   else if (spans.length > 1) w += ` Active ${spans.length} times, first ${when(spans[0])}.`;
   // the overview keeps every peak (the Sampling note says how), or says plainly where it could not
