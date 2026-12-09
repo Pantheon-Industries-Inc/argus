@@ -699,18 +699,20 @@ def check_grids(run, tag, req, steps, pl, name_of, imgs, me):
 
 
 def check_details(run, tag, req, ep, pl, imgs, et, me):
-    """The first and last frames at detail size (at most 768 px wide), stacked under their name strips."""
+    """The first and last frames at detail size (at most 768 px wide, 448 px for a request of at most 15s,
+    label/episode.py detail_max_w), stacked under their name strips."""
     found = _images(req, "=== detail view, first frame") + _images(req, "=== detail view, last frame")
+    cap = me.detail_max_w(me.request_duration(ep))
     for (text, g), k, which in zip(found, (pl["ks"][0], pl["ks"][-1]), ("first", "last")):
         here = [v for v in me.order_views(imgs) if me.recording_at(ep, v, k)]
         y, outs = 0, []
         for v in here:
-            w, h = me.detail_size(*imgs[v][k].size)
+            w, h = me.detail_size(*imgs[v][k].size, cap)
             crop = g.crop((0, y + 26, w, y + 26 + h))
             outs.append(f"{v} {w}x{h}")
             run.picture(tag + v, "detail view", (w, h), et[v]["shown"])
-            if w > me.DETAIL_MAX_W:
-                run.fail(tag + v, "detail view", f"{w} px wide, at most {me.DETAIL_MAX_W}")
+            if w > cap:
+                run.fail(tag + v, "detail view", f"{w} px wide, at most {cap}")
             run.upright(tag + v, "detail view", crop, look(imgs[v][k])[1], f"{text[17:27]} ")
             y += h + 26
         if g.size != (max(int(o.split()[1].split("x")[0]) for o in outs), y):

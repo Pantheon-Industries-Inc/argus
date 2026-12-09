@@ -58,13 +58,13 @@ def test_http_rejected_selection_fails_over_without_replaying_received_rounds(in
     def provider(req, timeout):
         content = json.loads(req.data)['messages'][0]['content']
         key = req.get_header('Authorization').split()[-1]
-        selection = next((p['text'] for p in content if p.get('text', '').startswith(ea.SELECTION)), None)
+        selection = next((p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n')), None)
         inspected = any(p.get('text', '').startswith('INSPECTED EVIDENCE') for p in content)
         calls.append((key, selection is not None, inspected))
         if key == 'sk-or-empty' and (not received_first or inspected):
             raise urllib.error.HTTPError(req.full_url, 402, 'Payment Required', {}, io.BytesIO(b'{"error":{"code":402}}'))
         if selection is not None and not inspected:
-            page = json.loads(selection.split('FIELD INVENTORY\n', 1)[1])
+            page = json.loads(selection.split('\n', 1)[1])
             field = next(f for f in page['fields'] if 'samples' in f.get('available_modes', []))
             reply = {'requests': [{'field_id': field['id'], 'mode': 'samples'}]}
         else:
@@ -103,7 +103,7 @@ def test_module_cli_retires_rejected_key_without_losing_paid_inspection_or_route
         body = json.loads(req.data)
         content = body['messages'][0]['content']
         key = req.get_header('Authorization').split()[-1]
-        selection = next((p['text'] for p in content if p.get('text', '').startswith(ea.SELECTION)), None)
+        selection = next((p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n')), None)
         inspected = any(p.get('text', '').startswith('INSPECTED EVIDENCE') for p in content)
         routed = body['model'] == route.ROUTE_MODEL
         calls.append((key, routed, selection is not None, inspected))
@@ -112,7 +112,7 @@ def test_module_cli_retires_rejected_key_without_losing_paid_inspection_or_route
         if routed:
             answer = {'fine_detail': False, 'why': 'whole-object view is sufficient'}
         elif selection is not None and not inspected:
-            page = json.loads(selection.split('FIELD INVENTORY\n', 1)[1])
+            page = json.loads(selection.split('\n', 1)[1])
             field = next(f for f in page['fields'] if 'samples' in f.get('available_modes', []))
             answer = {'requests': [{'field_id': field['id'], 'mode': 'samples'}]}
         else:

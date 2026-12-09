@@ -257,5 +257,9 @@
  "tests/test_lerobot_audio.py": 1.0,
  "tests/test_board_sound.py": 3.5,
  "tests/test_archive_limits.py": 3.0,
- "tests/test_board_words.py": 6.0, "tests/test_five_joint_arms.py": 2.0
+ "tests/test_board_words.py": 6.0,
+ "tests/test_five_joint_arms.py": 2.0,
+ "tests/test_selection_cache.py": 1.5,
+ "tests/test_short_detail_views.py": 2.0,
+ "tests/test_tactile_grid_cells.py": 2.5
 }
