@@ -8671,7 +8671,7 @@ function renderEp(d, opts) {
       const controls = parseFloat(getComputedStyle(chip).getPropertyValue('--clear-controls')) || 70;
       chip.style.bottom = (Math.max(fx, below) + controls) + 'px';
     }
-    if (!on || !exoCell || clearOfTop(chip)) return;
+    if (!on || !exoCell || (clearOfTop(chip) && !chipReachesMiddle(chip))) return;
     chip.classList.remove('corner');
     chip.classList.add('under');
     chip.style.bottom = '';
@@ -8681,6 +8681,30 @@ function renderEp(d, opts) {
   // that shares its columns: the progress chip and the hands note. The notes that come and go keep to their own slots
   // (overlayDockGeometry), so they never decide where the caption or the chip stands. Boxes are measured where they are laid out, not where an entry transition has them
   // now: the box from its offset in the cell, a note placeTop placed from the top it was given.
+  // whether the chip in the corner, at its tallest and widest (the goal's two rows when the episode has both scores),
+  // would reach the middle third of the image, where the hands and the objects are. On a small frame it then stands
+  // under the footage with the caption for the whole episode, never moving when its rows change.
+  function chipReachesMiddle(chip) {
+    if (!exoCell || !exoCell.contains(chip) || !chip.parentElement) return false;
+    // measured on the chip itself (its id carries its styles), holding its tallest rows and a score wider than any
+    // real one ("10.0") for the moment of the read
+    const row = k => `<span class="sc-k">${k}</span><span class="sc-v of10"><span class="sc-num">10.0</span>`
+      + '<span class="sc-den">10</span></span>';
+    const html = chip.innerHTML, had = chip.classList.contains('active');
+    chip.innerHTML = row('Execution') + (Q && Q.outcome != null ? row('Outcome') : '');
+    chip.classList.add('active');
+    const r = chip.getBoundingClientRect();
+    chip.innerHTML = html;
+    chip.classList.toggle('active', had);
+    const cs = getComputedStyle(exoCell), cr = exoCell.getBoundingClientRect();
+    const fx = k => parseFloat(cs.getPropertyValue(k)) || 0;
+    const L = cr.left + fx('--fx-left'), T = cr.top + fx('--fx-top');
+    const W = cr.right - fx('--fx-right') - L, H = cr.bottom - fx('--fx-bottom') - T;
+    if (!(W > 1 && H > 1)) return false;
+    const cw = Math.min(r.right, L + 2 * W / 3) - Math.max(r.left, L + W / 3);
+    const ch = Math.min(r.bottom, T + 2 * H / 3) - Math.max(r.top, T + H / 3);
+    return cw > 1 && ch > 1;
+  }
   function clearOfTop(el) {
     if (!exoCell || el.offsetParent !== exoCell) return true;
     const cr = exoCell.getBoundingClientRect(), r = el.getBoundingClientRect();

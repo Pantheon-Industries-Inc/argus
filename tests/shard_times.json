@@ -147,6 +147,7 @@
  "tests/test_original_video_identity.py": 5.7,
  "tests/test_output_budget.py": 0.5,
  "tests/test_output_consumers.py": 8.5,
+ "tests/test_overlay_dock.py": 24.0,
  "tests/test_overlay_stack.py": 0.4,
  "tests/test_ownership_context.py": 6.9,
  "tests/test_packing_determinism.py": 2.2,
