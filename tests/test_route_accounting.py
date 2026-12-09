@@ -435,8 +435,8 @@ def test_distinct_routes_dispatch_concurrently_and_keep_build_failure_costs(tmp_
 
 
 def test_cache_warmup_answers_the_first_of_a_variant_before_sending_the_rest(tmp_path, monkeypatch):
-    # both episodes share one prompt variant, so the second may only go out once the first has its reply
-    # (label/harness.py cache_warmup); without the warm-up both would be in flight together
+    # both episodes share one prompt variant, so the second waits for the first (label/harness.py cache_warmup),
+    # here for its reply, which comes well inside CACHE_WARMUP_S; without the warm-up both would be in flight together
     eps = [episode(tmp_path, 'episode_a', 'Place the cup.'),
            episode(tmp_path, 'episode_b', 'Read the label.')]
     events, lock = [], threading.Lock()
@@ -455,6 +455,30 @@ def test_cache_warmup_answers_the_first_of_a_variant_before_sending_the_rest(tmp
     harness.run_batch(eps, job / 'run' / 'out', keys=['sk-or-fixture'], concurrency=2, force=False, max_spend=1,
                       **args())
     assert events == ['start', 'end', 'start', 'end']
+
+
+def test_cache_warmup_sends_the_rest_when_the_first_reply_outlasts_cache_warmup_s(tmp_path, monkeypatch):
+    # a first reply that takes longer than CACHE_WARMUP_S no longer holds the rest back: an ego job's two parts used to
+    # take two full request times (247s, then 226s) to save about $0.011 of cached instructions
+    eps = [episode(tmp_path, 'episode_a', 'Place the cup.'),
+           episode(tmp_path, 'episode_b', 'Read the label.')]
+    events, lock = [], threading.Lock()
+    def provider(*a, **kw):
+        with lock:
+            events.append('start')
+        time.sleep(.5)
+        with lock:
+            events.append('end')
+        return {'usage': {'cost': .004}, 'choices': [{'message': {'content': '{}'}}]}
+    monkeypatch.delenv('ARGUS_CACHE_WARMUP', raising=False)
+    monkeypatch.setattr(harness, 'CACHE_WARMUP_S', .05)
+    monkeypatch.setattr(route, '_CACHE', {})
+    monkeypatch.setattr(harness, 'call_model', provider)
+    monkeypatch.setattr(harness.me, 'build_request', build_failure)
+    job = tmp_path / 'job'
+    harness.run_batch(eps, job / 'run' / 'out', keys=['sk-or-fixture'], concurrency=2, force=False, max_spend=1,
+                      **args())
+    assert events == ['start', 'start', 'end', 'end']
 
 
 def test_concurrent_routes_cannot_dispatch_beyond_reserved_budget(tmp_path, monkeypatch):
