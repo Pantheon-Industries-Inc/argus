@@ -33,7 +33,7 @@ Layout (fixed, not flags):
   recorded gripper value changed sharply, the scene camera and the acting arm's own camera are sent again at
   detail size, because that is where what is held, and how it is left, is decided.
 - After the grids, the episode's first and last instant are sent again larger (all cameras stacked, at most
-  DETAIL_MAX_W wide each), because completion is judged on the end state and small detail (lettering, a
+  DETAIL_MAX_W wide each, SHORT_DETAIL_MAX_W for a request of at most SHORT_DETAIL_S), because completion is judged on the end state and small detail (lettering, a
   display, fine alignment) only reads at native resolution.
 """
 from __future__ import annotations
@@ -89,6 +89,34 @@ def image_limit_bytes(model) -> float:
 # MolmoAct2's native 640 px (where lettering and displays read fine), while native 1920 px frames would
 # cost about 6x as much for little gain.
 DETAIL_MAX_W = 768
+# A short request's first and last views are capped at twice the narrow teleop cell instead. Each view costs the same
+# image tokens whatever the request's length (a 640x2024 stack of four ALOHA cameras is about 1,540 tokens, sent in
+# the annotation and the first evidence selection round), so on an 8s episode the two views are about 5% of the
+# episode's cost. At 448px a stack costs about 760 tokens and still shows every camera at twice the grid cell.
+SHORT_DETAIL_S = 15.0
+SHORT_DETAIL_MAX_W = 448
+
+
+def detail_max_w(duration_s: float) -> int:
+    """The widest a camera is sent in the first and last detail views of a request this long (build_request records
+    it as ep["detail_max_w"]): SHORT_DETAIL_MAX_W for at most SHORT_DETAIL_S, else DETAIL_MAX_W."""
+    return SHORT_DETAIL_MAX_W if duration_s <= SHORT_DETAIL_S else DETAIL_MAX_W
+
+
+# A tactile pad's image (label/camera_class.py: a GelSight or DIGIT gel seen by its own camera) fills its grid row at
+# this share of the cell width, and the first and last detail views leave it out. Its frame at every instant stays in
+# the grids, and label/tactile_capture.py sends its own captures at the moments its picture changes most, at
+# IMAGE_WIDTH (384px). On yxma/React-lerobot the two gel rows were 40% of every grid's pixels and so of its tokens
+# (a 1380x1250 grid is 2,113 tokens on GPT-6.2 Sol, the same grid without them 1,268).
+TACTILE_CELL_SHARE = 0.5
+
+
+def grid_cell_w(ep: dict, v: str, cell_w: int) -> int:
+    """Camera v's cell width in the grids: cell_w, or TACTILE_CELL_SHARE of it for a tactile pad
+    (ep["tactile_views"], set by build_request)."""
+    return int(cell_w * TACTILE_CELL_SHARE) // 2 * 2 if v in (ep.get("tactile_views") or ()) else cell_w
+
+
 # Resolution routing (label/route.py): the (narrow, wide) cell width of a routed rig. A task that needs fine detail
 # gets the wide cells, every other task the narrow ones plus contact detail views.
 ROUTE_WIDTHS = {"teleop_arms": (224, 448)}
@@ -932,26 +960,33 @@ def timesteps(ep: dict, pl: dict, imgs: dict, cell_w: int, quality: int = 90):
     """[(t_s, [(camera_name, jpeg bytes), ...]), ...] in time order, cameras in a fixed order; a camera with no
     frame at an instant (recording_at) is left out there, so its grid cell stays empty."""
     vs = order_views(imgs)
+
+    def jpeg(v, k):
+        w = grid_cell_w(ep, v, cell_w)
+        im = imgs[v][k]
+        if w != cell_w and isinstance(im, mf.Shrunk):
+            im = im.at(cell_w)   # a frame is kept only at the request's cell widths; a tactile cell is cut from one
+        return mf.to_jpeg(im, w, quality)
     out = []
     for k in pl["ks"]:
-        out.append((frame_time(ep, k), [(cam_name(ep, v), mf.to_jpeg(imgs[v][k], cell_w, quality)) for v in vs
-                                        if recording_at(ep, v, k)]))
+        out.append((frame_time(ep, k), [(cam_name(ep, v), jpeg(v, k)) for v in vs if recording_at(ep, v, k)]))
     return out
 
 
-def detail_size(w: int, h: int) -> tuple[int, int]:
-    if w <= DETAIL_MAX_W:
+def detail_size(w: int, h: int, max_w: int = DETAIL_MAX_W) -> tuple[int, int]:
+    if w <= max_w:
         return w, h
-    return DETAIL_MAX_W, int(round(h * DETAIL_MAX_W / w / 2)) * 2
+    return max_w, int(round(h * max_w / w / 2)) * 2
 
 
-def fullres_stack(ep: dict, imgs: dict, k: int, label: str, t_s: float, only: list[str] | None = None) -> bytes:
-    """All cameras (or `only` these) at instant k, at detail size (native, capped at DETAIL_MAX_W wide), stacked
-    top to bottom with a name strip."""
+def fullres_stack(ep: dict, imgs: dict, k: int, label: str, t_s: float, only: list[str] | None = None,
+                  max_w: int = DETAIL_MAX_W) -> bytes:
+    """All cameras (or `only` these) at instant k, at detail size (native, capped at max_w wide), stacked top to
+    bottom with a name strip."""
     from PIL import Image, ImageDraw
     vs = [v for v in order_views(imgs) if only is None or v in only]
     ims = [imgs[v][k] for v in vs]
-    ims = [im if im.width <= DETAIL_MAX_W else im.resize(detail_size(im.width, im.height), Image.LANCZOS)
+    ims = [im if im.width <= max_w else im.resize(detail_size(im.width, im.height, max_w), Image.LANCZOS)
            for im in ims]
     w = max(i.width for i in ims)
     strip = 26
@@ -1294,12 +1329,12 @@ def camera_desc(ep: dict, recorded: bool = True) -> str:
     return s
 
 
-def _detail_desc(native: tuple) -> str:
+def _detail_desc(native: tuple, max_w: int = DETAIL_MAX_W) -> str:
     try:
         w, h = int(native[0]), int(native[1])
     except (TypeError, ValueError):
-        return f"up to {DETAIL_MAX_W} px wide"
-    dw, dh = detail_size(w, h)
+        return f"up to {max_w} px wide"
+    dw, dh = detail_size(w, h, max_w)
     return f"the full {w}x{h}" if (dw, dh) == (w, h) else f"{dw}x{dh} (the recording is {w}x{h})"
 
 
@@ -1308,19 +1343,30 @@ def _cell_sizes(ep: dict, cell_w: int, cell_h: int) -> str:
     cameras of different aspect get cells of different height, and each is named then. A camera narrower than
     cell_w is sent at its own size, never enlarged, and said to be."""
     cams = ep["context"].get("cameras") or {}
-    sizes, small = {}, set()
+    sizes, small, pads = {}, set(), set()
     for v in views(ep):
         c = cams.get(v) or {}
+        vw = grid_cell_w(ep, v, cell_w)
+        if vw != cell_w:
+            pads.add(cam_name(ep, v))
         try:
             w, h = int(c["width"]), int(c["height"])
         except (KeyError, TypeError, ValueError):
+            if pads:
+                continue
             return f"{cell_w}x{cell_h}"
-        if w < cell_w:
+        if w < vw:
             sizes[cam_name(ep, v)] = (w, h)
             small.add(cam_name(ep, v))
         else:
-            sizes[cam_name(ep, v)] = (cell_w, int(round(h * cell_w / w / 2)) * 2)
-    native = lambda n: " at its own size, not enlarged" if n in small else ""
+            # a pad's cell is cut from its frame at cell_w (timesteps), so its height follows both steps
+            at_cell = int(round(h * cell_w / w / 2)) * 2 if w > cell_w else h
+            sizes[cam_name(ep, v)] = (vw, int(round(at_cell * vw / min(w, cell_w) / 2)) * 2)
+    native = lambda n: (" at its own size, not enlarged" if n in small else "") + (
+        " (a tactile pad, at a smaller cell)" if n in pads else "")
+    if pads:
+        return f"at most {cell_w} px wide (" + ", ".join(
+            f"{n} {w}x{h}{native(n)}" for n, (w, h) in sizes.items()) + ")"
     if not small:
         if len({h for _w, h in sizes.values()}) <= 1:
             return f"{cell_w}x{cell_h}"
@@ -2862,8 +2908,16 @@ def _frames_head(ep: dict, cell_w: int, cell_h: int, native: tuple, *, capture_m
         f"seconds from {origin}. {start}Read each grid left to right and the grids in order. "
         f"{precision}{qualification}Each grid cell is the camera frame "
         f"downscaled to {_cell_sizes(ep, cell_w, cell_h)}. After the grids, the episode's {ends} are "
-        f"repeated larger, at {_detail_desc(native)}; use them for the start and end state and any "
-        "small detail (lettering, a display, fine alignment)." + _excluded_camera_clock_notes(ep))
+        f"repeated larger, at {_detail_desc(native, ep.get('detail_max_w', DETAIL_MAX_W))}; use them for the start and end state and any "
+        "small detail (lettering, a display, fine alignment)." + _tactile_note(ep) + _excluded_camera_clock_notes(ep))
+
+
+def _tactile_note(ep: dict) -> str:
+    pads = [cam_name(ep, v) for v in views(ep) if v in (ep.get("tactile_views") or ())]
+    if not pads:
+        return ""
+    return (f" The tactile pads ({', '.join(pads)}) are left out of those larger views: their frames at those "
+            "instants are in the grids.")
 
 
 def camera_frame_interval_s(ep: dict, view: str) -> float:
@@ -3106,7 +3160,10 @@ def build_request(ep_dir: Path, *, detail: str = "high", gate=None, cell_w: int 
     ep['context']['annotation_policy'] = policy.resolve(ep['context'], model=model, reasoning=reasoning,
         sample_fps=sample_fps, task_mode=task_mode, dataset_note=dataset_note, inspection=inspection,
         imu=imu, depth_pictures=depth_pictures)
-    policy.require_request_window(ep['context'], request_duration(ep))
+    duration = request_duration(ep)
+    policy.require_request_window(ep['context'], duration)
+    # one cap for the prompt's description of the detail views and the views themselves
+    ep['detail_max_w'] = detail_max_w(duration)
     from prepare import jaws
     ep['jaw_evidence'] = (jaws.for_episode(ep, derived_dir, read_only=True) if read_only
                           else jaws.for_episode(ep, derived_dir))
@@ -3125,6 +3182,8 @@ def build_request(ep_dir: Path, *, detail: str = "high", gate=None, cell_w: int 
     # full size is kept only where a detail view shows it: the first and last instant and the contact instants
     imgs = frames(ep, pl, gate, widths=widths, detail_ks={pl["ks"][0], pl["ks"][-1], *(pl.get("contact") or [])})
     from label import tactile_capture, sensor_copy
+    # the one camera decision (label/camera_class.py) that native capture selection below also makes
+    ep["tactile_views"] = [v for v in order_views(imgs) if tactile_capture.eligible(ep["context"], v, imgs[v])]
     native_images, capture_selection = tactile_capture.collect(ep, pl, gate, images=imgs)
     native_images, native_parts, native_bytes = tactile_capture.bounded_parts(ep, native_images, detail=detail)
     for view, receipt in capture_selection.items():
@@ -3184,10 +3243,12 @@ def build_request(ep_dir: Path, *, detail: str = "high", gate=None, cell_w: int 
         if ep.get("unavailable_instants") and ((name == "first frame" and k != 0)
                                                or (name == "last frame" and k != pl["n"] - 1)):
             name = name.replace("frame", "available frame")
-        here = [v for v in order_views(imgs) if recording_at(ep, v, k)]
+        here = [v for v in order_views(imgs) if recording_at(ep, v, k) and v not in ep["tactile_views"]] or [
+            v for v in order_views(imgs) if recording_at(ep, v, k)]
         views_sent.append((k, f"{name} of the episode",
                            cam_labels if len(here) == len(imgs) else [cam_name(ep, v) for v in here],
-                           fullres_stack(ep, imgs, k, name, frame_time(ep, k), None if len(here) == len(imgs) else here)))
+                           fullres_stack(ep, imgs, k, name, frame_time(ep, k), None if len(here) == len(imgs) else here,
+                                         max_w=ep['detail_max_w'])))
     views_sent[1:1] = [(k, "just after a sharp change of the recorded gripper value",
                         [cam_name(ep, v) for v in order_views(vs)], jpg) for k, vs, jpg in contact]
     depth_sent = []

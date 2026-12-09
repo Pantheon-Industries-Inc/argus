@@ -238,6 +238,8 @@ def _call_openai(content: list, model: str, reasoning: str, api_key: str, max_to
     and its usage carries list_cost, the list-price cost, where OpenRouter's carries the billed cost."""
     if not model.startswith("openai/"):
         raise RuntimeError(f"{model} is not an OpenAI model, so it needs an OpenRouter key")
+    # a cache breakpoint is OpenRouter's field (evidence_access.selection_request sets two); OpenAI has none
+    content = [{k: v for k, v in part.items() if k != "cache_control"} for part in content]
     body = {"model": model.split("/", 1)[1], "messages": [{"role": "user", "content": content}],
             "max_completion_tokens": max_tokens, "reasoning_effort": reasoning, **OPENAI_BODY}
     resp = _post_at_tier(OPENAI_URL, body, api_key, timeout, attempts=attempts)
