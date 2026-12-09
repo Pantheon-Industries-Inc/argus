@@ -466,7 +466,8 @@ aside.rail {
 /* what is on this board, at a glance: the board's totals, then one tab per dataset with its episodes and hours. The
    open dataset's tab is lit, and when a filter or search narrows the list it says how much of the dataset is listed. */
 .coverage { position: sticky; top: var(--header-h); z-index: 9; height: var(--cov-h); box-sizing: border-box;
-  display: grid; grid-template-columns: calc(var(--rail-w) + 1px) 1fr; align-items: stretch;
+  /* the totals take the rail's width, or their own natural width when a long target needs more */
+  display: grid; grid-template-columns: minmax(calc(var(--rail-w) + 1px), max-content) minmax(0, 1fr); align-items: stretch;
   background: var(--bg); }
 /* the strip's bottom line, 1px above its edge so the open tab's 3px underline and the totals' 3px rule each sit
    centred on a 1px line: the underline on this one, the rule on the rail's border below it */
@@ -477,7 +478,7 @@ aside.rail {
 .cv-all { box-sizing: border-box; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 0 24px 0 var(--page-pad);
   background: var(--surface); border-right: 3px solid var(--border-strong); }
 .cv-all .cv-k { font: 600 12px/1 var(--sans); color: var(--fg-2); letter-spacing: 0.01em; white-space: nowrap; }
-.cv-all .cv-fig { display: flex; align-items: baseline; gap: 14px; white-space: nowrap; min-width: 0; overflow: hidden; }
+.cv-all .cv-fig { display: flex; align-items: baseline; gap: 14px; white-space: nowrap; }
 .cv-all .cv-fig b { font: 600 18px/1 var(--sans); color: var(--fg); letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums; font-variant-numeric: tabular-nums; }
 .cv-all .cv-fig small { font: 500 12px/1 var(--sans); color: var(--fg-3); margin-left: 4px; }
@@ -1820,7 +1821,7 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
 .qual-cell .qc-word { font-family: var(--sans, inherit); font-size: 14px; font-weight: 600; }
 .moments { --mo-cols: 24px 52px minmax(0, 1fr); margin-bottom: 12px; border: 1px solid var(--border);
   border-radius: var(--r-md); background: var(--raised); overflow: hidden; container-type: inline-size; }
-.moments.scored { --mo-cols: 24px 52px minmax(0, 1fr) 96px 84px 48px 72px 76px; }
+.moments.scored { --mo-cols: 24px 52px minmax(0, 1fr) 96px 92px 52px 92px 76px; }
 .mo-row { display: grid; grid-template-columns: var(--mo-cols); column-gap: 10px; align-items: start; padding: 9px 14px 9px 11px;
   border-top: 1px solid var(--row-divider); border-left: 3px solid transparent; cursor: pointer; font-size: 12px;
   transition: background 100ms; }
