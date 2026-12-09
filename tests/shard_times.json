@@ -14,6 +14,7 @@
  "tests/test_board_backend_safety.py": 2.6,
  "tests/test_board_cache_lifecycle_v6.py": 16.0,
  "tests/test_board_download_integrity.py": 9.9,
+ "tests/test_board_layout_shift.py": 30.0,
  "tests/test_board_publication_cache.py": 5.0,
  "tests/test_board_publication_regressions.py": 4.5,
  "tests/test_board_quality_view.py": 0.1,

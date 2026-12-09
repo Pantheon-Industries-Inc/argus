@@ -1419,6 +1419,14 @@ def board_name(board: Path) -> str:
         return ""
 
 
+def dataset_count(board: Path) -> int | None:
+    """How many datasets the board's manifest lists, or None when it lists none."""
+    try:
+        return len(json.loads((board / "manifest.json").read_text()).get("datasets") or []) or None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
 def labels_license(board: Path) -> dict | None:
     """The license the board's owner gives its labels, as its manifest names it ("labels_license": {"name", "url",
     "by"}), or None: a board states no license for labels it was not told of."""
@@ -1847,6 +1855,8 @@ def render_index(title: str, board: dict, name: str = "", header: str | None = N
     pose drawings, sensors files or hand keypoint downloads to ask for, and "models" ({model id: name}) shows a model
     under a site's own name in place of its name in configs/models.json. "model_attribution": false uses an owner's
     assessment copy and hides model comparison and call metadata; the default keeps internal attribution.
+    "datasets": the number of datasets on the board, when known: a board of one draws without the strip of dataset
+    tabs from its first paint, instead of removing it once the episode list arrives.
     `header` is a site's own header, for a board
     served as part of a site: its markup takes the place of the page's title bar and its <style> blocks go into the
     page's head (a header of another height sets --header-h, which the page's sticky offsets read)."""
@@ -1866,6 +1876,8 @@ def render_index(title: str, board: dict, name: str = "", header: str | None = N
         page = page.replace(PAGE_HEAD, markup, 1).replace("</head>", styles + "\n</head>", 1)
     elif name.strip().casefold() == title.strip().casefold():
         name = ""
+    if board.get("datasets") == 1:
+        page = page.replace("<body>", '<body class="single-dataset">', 1)
     return (page.replace("__PAGE_TITLE__", html.escape(title)).replace("__BOARD_NAME__", html.escape(name))
             .replace("__BOARD_CONFIG__", _js(cfg)).replace("__TAG_NAMES__", _js(load_tag_names()))
             .replace("__FAMILIES__", _js({**FAMILIES.catalog(), **capture_catalog()})))
@@ -2276,7 +2288,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "grids": (HERE.parent / "grids").is_dir(),
                    "footage": FFMPEG is not None, "dictionary_url": "api/dictionary",
                    "keypoints": (KEYPOINTS_DIR / "index.json").is_file(), "labels_license": labels_license(HERE.parent),
-                   "targets": targets(HERE.parent)}
+                   "targets": targets(HERE.parent), "datasets": dataset_count(HERE.parent)}
             self._send(200, render_index(PAGE_TITLE, cfg, BOARD_NAME, HEADER), "text/html; charset=utf-8")
             return
         if parsed.path == '/api/dictionary':
