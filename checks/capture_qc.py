@@ -421,6 +421,31 @@ def extract(ep_dir: Path) -> dict:
 
 # ------------------------------------------------------------------------------------------ assess
 
+def sensor_picture(ctx: dict, v: str) -> str | None:
+    """Why camera v's pictures are a sensor's own image rather than a scene seen in light, or None for a camera. A
+    tactile pad's image (GelSight, DIGIT, a fingertip camera) is dark or uniform whenever nothing touches it, and a
+    depth or other sensor image has no exposure in the camera sense, so the exposure and contrast checks do not judge
+    them. The class is the one every other reader uses (label/camera_class.py camera_class, from a recorded role, the
+    field dictionary's role, a touch name or a touch device), plus a declared sensor or depth role."""
+    from label.camera_class import camera_class
+    from label.dictionary_context import camera_content_role, image_role, prepared_interpretation, SENSOR_CONTENT_ROLES
+    try:
+        decided = camera_class(ctx, v)
+        if decided["tactile"]:
+            return f"a tactile sensor's own image ({decided['basis']})"
+        content = camera_content_role(ctx, v)
+        if content and content["role"] in ("sensor", "tactile"):
+            return f"a sensor's own image ({content['provenance']} content role {content['role']})"
+        role = image_role(prepared_interpretation(ctx, v, "camera").get("role")) or ""
+        meta = (ctx.get("cameras") or {}).get(v) or {}
+        declared = " ".join(str(meta.get(k) or "") for k in ("sensor_type", "content_role", "recorded_role", "role"))
+        if role in SENSOR_CONTENT_ROLES or "depth" in role or "depth" in declared.lower():
+            return f"a sensor's own image (role {role or declared.strip()})"
+    except Exception:  # noqa: BLE001 - an undecided camera is judged as a camera, as before
+        return None
+    return None
+
+
 def _r(status: str, why: str | None = None, events=None, metrics=None) -> dict:
     return {"status": status, "why": why, "events": events or [], "metrics": metrics or {}}
 
@@ -867,7 +892,11 @@ def assess(feats: dict) -> dict:
             means, stds, pair = c["means"], c["stds"], c["pair"]
             ok = np.isfinite(means)
             pok = np.isfinite(pair)
+            sensor_why = sensor_picture(ctx, v)
             for check in PIXEL_CHECKS:
+                if sensor_why and check in PIXEL_CHECKS[:2]:
+                    pixel_limited[check].append(f"camera {v} is {sensor_why}, so its brightness is not judged")
+                    continue
                 seen, expected = (int(ok.sum()), n) if check in PIXEL_CHECKS[:2] else (int(pok.sum()), max(n - 1, 0))
                 if seen < expected or not seen:
                     pixel_limited[check].append(f"camera {v}: {seen} of {expected} usable "
@@ -877,7 +906,7 @@ def assess(feats: dict) -> dict:
                 pixel_observed[check] += seen > 0
             if v in comparison_cameras and int(pok.sum()) < max(n - 1, 0):
                 motion_limited.append(f"camera {v}: {int(pok.sum())} of {max(n - 1, 0)} usable frame pairs")
-            if ok.any():
+            if ok.any() and not sensor_why:
                 black = ok & (means < extra["black_mean"])
                 white = ok & (means > extra["white_mean"])
                 frac = float((black | white)[ok].mean())

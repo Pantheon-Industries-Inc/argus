@@ -1551,3 +1551,16 @@ def test_a_stitched_steps_progress_in_its_own_part_reaches_the_board_and_other_s
     first, *rest = d["event_labels"]
     assert first["progress"] is None and first["progress_in_part"] == 0.4
     assert all("progress_in_part" not in e for e in rest)
+
+
+def test_a_folded_keypoint_note_is_hidden_from_text_and_screen_readers():
+    """The hand-keypoint licence note and the alignment note fold away with opacity 0 and a zero-height row, which
+    leaves their words in the page's text and accessibility tree: a robot-only board read "Hand keypoints for
+    non-commercial use only" to a customer. A folded note must also be visibility: hidden, turned off only after the
+    fold's 220ms so the fold still animates."""
+    import re
+    css = re.sub(r"/\*.*?\*/", "", (Path(__file__).resolve().parents[1] / "board" / "index.html").read_text(), flags=re.S)
+    rules = re.findall(r"([^{}]*)\{([^{}]*)\}", css)
+    off = [body for sel, body in rules if ".kp-note.off" in [x.strip() for x in sel.split(",")]]
+    assert any(re.search(r"visibility:\s*hidden", b) for b in off), off
+    assert any(re.search(r"visibility 0s 2[0-9]{2}ms", b) for b in off), off
