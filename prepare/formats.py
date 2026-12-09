@@ -1857,13 +1857,76 @@ def files_by_name(d: Path) -> dict[str, list[Path]]:
     """The files of folder d by their lower case names, hidden files left out (hidden_part) as every reader leaves
     them. A note is looked up by its name in any case (Instruction.TXT is instruction.txt), one rule whether the
     filesystem tells case apart or not; on one that does not, a lookup by the lower case name had found the file while
-    the listing of what was read held the other spelling. Lower case, not casefold, as read.js can only lowercase."""
+    the listing of what was read held the other spelling. Lower case, not casefold, as read.js can only lowercase.
+    While convert runs, a folder of the upload is listed once (upload_listings); callers only read the result."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is not None and (got := kept["files"].get(Path(d))) is not None:
+        return got
     out: dict[str, list[Path]] = {}
     if Path(d).is_dir():
         for p in sorted(Path(d).iterdir()):
             if p.is_file() and not hidden_part(p.name):
                 out.setdefault(p.name.lower(), []).append(p)
+    if kept is not None and _keepable(kept, d):
+        kept["files"][Path(d)] = out
     return out
+
+
+# What convert has learned about the upload's folders: their files (files_by_name), the trees under its metadata
+# folders (_tree) and where each path resolves to (_resolved). The upload is not written to while convert reads it
+# (readers write into out, and staging happens before), so each is looked up once per convert rather than once per
+# episode per look: a LeRobot episode's notes are looked for in every camera folder of its chunk, each of about a
+# thousand videos, five times while planning and once more when its notes are added, which made planning and finishing
+# grow with the square of the upload's episodes. Folders at or under out, and out's own parent, are never kept: those
+# are written while convert runs.
+import contextlib  # noqa: E402
+import contextvars  # noqa: E402
+import functools  # noqa: E402
+
+_UPLOAD_LISTINGS = contextvars.ContextVar("upload_listings", default=None)
+
+
+@contextlib.contextmanager
+def upload_listings(out: Path):
+    """Keep the upload's folder listings, file trees and resolved paths for the duration of the block (one convert)."""
+    out = Path(out).absolute()
+    token = _UPLOAD_LISTINGS.set({"out": out, "files": {}, "trees": {}, "resolved": {}, "owners": {}})
+    try:
+        yield
+    finally:
+        _UPLOAD_LISTINGS.reset(token)
+
+
+def _keepable(kept: dict, path) -> bool:
+    """Whether what is learned about path may be kept: it is not where convert writes."""
+    p = Path(path)
+    p = p if p.is_absolute() else p.absolute()
+    out = kept["out"]
+    return not (p == out.parent or p == out or out in p.parents)
+
+
+def _tree(d: Path) -> list[Path]:
+    """sorted(d.rglob("*")), listed once per convert (upload_listings)."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is not None and (got := kept["trees"].get(Path(d))) is not None:
+        return got
+    got = sorted(Path(d).rglob("*"))
+    if kept is not None and _keepable(kept, d):
+        kept["trees"][Path(d)] = got
+    return got
+
+
+def _resolved(p: Path) -> Path:
+    """p.resolve(), looked up once per convert (upload_listings)."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is None:
+        return p.resolve()
+    got = kept["resolved"].get(p)
+    if got is None:
+        got = p.resolve()
+        if _keepable(kept, p):
+            kept["resolved"][p] = got
+    return got
 
 
 def folder_json(d: Path) -> list[Path]:
@@ -1889,8 +1952,8 @@ def note_files(item: dict) -> list[Path]:
         if d not in listing:
             listing[d] = files_by_name(d)
         for p in listing[d].get(n.lower(), []):
-            if p.resolve() not in seen:
-                seen.add(p.resolve())
+            if _resolved(p) not in seen:
+                seen.add(_resolved(p))
                 out.append(p)
     return out
 
@@ -2081,9 +2144,7 @@ def episode_notes(item: dict) -> dict:
     camera_owned = {p for p in files for f in item.get("camera_files") or []
                     if p.parent == Path(f).parent and p.stem.lower() == Path(f).stem.lower()}
     # An actual episode folder keeps its primary note; a container alias cannot give a shared folder that rank.
-    folder_owners = {owner for owners in nf["names"].names.values() for owner in owners
-                     if owner is not None} if nf else set()
-    folder_episode = nf and not item.get("side_metadata") and folder_owners == {nf["episode"]}
+    folder_episode = nf and not item.get("side_metadata") and _folder_owners(nf["names"]) == {nf["episode"]}
     folder_shared = {p for p in files if nf and not folder_episode
                      and p.parent == nf["dir"] and p.suffix.lower() == ".json"
                      and nf["names"].own and name_words(p.stem, nf["names"].takes) == nf["names"].own}
@@ -2133,15 +2194,15 @@ def episode_notes(item: dict) -> dict:
     instr = min(sources)[2] if sources else None
     disagree, absent = [], []
     named_here, shared = [], []           # (file, task) of the folder .json files named for this episode, or for none
-    weighed = {p.resolve() for p in files if p not in folder_shared}
+    weighed = {_resolved(p) for p in files if p not in folder_shared}
     extra_dirs = item.get("metadata_dirs") or []
     candidates = [p for d in ([nf["dir"]] + extra_dirs if nf else [])
-                  for p in (sorted(d.rglob("*")) if d in extra_dirs else
+                  for p in (_tree(d) if d in extra_dirs else
                             [p for ps in files_by_name(d).values() for p in ps])
-                  if p.is_file() and not hidden(p, d) and p.suffix.lower() in NOTE_OWN_EXT
-                  and p.resolve() not in item.get("metadata_reserved", ())]
+                  if p.suffix.lower() in NOTE_OWN_EXT and p.is_file() and not hidden(p, d)
+                  and _resolved(p) not in item.get("metadata_reserved", ())]
     for p in candidates:
-        if p.resolve() in weighed:
+        if _resolved(p) in weighed:
             continue
         owners, gone = named_for(p, nf["names"])
         if gone:
@@ -2240,6 +2301,20 @@ class FolderNames:
     whole: dict
     own: tuple
     bare_digits: frozenset
+
+
+def _folder_owners(fn: FolderNames) -> set:
+    """Every episode a name of the folder belongs to. A folder's names are shared by all its episodes, so while convert
+    runs (upload_listings) they are gathered once per folder, not once per episode, which grew with the square of a
+    folder's episodes."""
+    kept = _UPLOAD_LISTINGS.get()
+    key = (id(fn), id(fn.names), len(fn.names))
+    if kept is not None and (got := kept["owners"].get(key)) is not None and got[0] is fn:
+        return got[1]
+    owners = {owner for owners in fn.names.values() for owner in owners if owner is not None}
+    if kept is not None:
+        kept["owners"][key] = (fn, owners)
+    return owners
 
 
 def named_for(p: Path, fn: FolderNames) -> tuple[frozenset, bool]:
@@ -13983,6 +14058,7 @@ def attach_structured_notes(items: list[dict], registry_items: list[dict] | None
             nf["names"] = FolderNames(registry.takes, registry.names,
                 previous.whole if previous else {}, registry.own,
                 registry.bare_digits | (previous.bare_digits if previous else frozenset()))
+        reserved = None
         for it, file, aliases in entries:
             if id(it) not in selected:
                 continue
@@ -13991,13 +14067,17 @@ def attach_structured_notes(items: list[dict], registry_items: list[dict] | None
             it["side_notes"] = {"files": [file], "camera_files": camera_files, "side_metadata": True,
                                 "metadata_issues": (it.get("root") or {}).get("metadata_issues", []),
                                 "metadata_dirs": [d / "meta"] if it["kind"] == "lerobot" else [],
-                                "metadata_reserved": lerobot_metadata_paths(d) if it["kind"] == "lerobot" else set(),
+                                # one folder's reserved paths, found once and shared (read only) by its episodes
+                                "metadata_reserved": (reserved if reserved is not None else
+                                                      (reserved := lerobot_metadata_paths(d)))
+                                if it["kind"] == "lerobot" else set(),
                                 "note_folder": {"dir": d, "name": aliases[0], "aliases": aliases,
                                                 "episode": it["name"], "names": registry}}
 
 
-def add_side_notes(ep: Path, ctx: dict, item: dict) -> dict:
-    """Recorded task text keeps priority. Applicable outside files remain attributed claims from the uploader."""
+def add_side_notes(ep: Path, ctx: dict, item: dict, *, write: bool = True) -> dict:
+    """Recorded task text keeps priority. Applicable outside files remain attributed claims from the uploader.
+    write=False leaves context.json to the caller (convert writes an episode's context once)."""
     got = episode_notes(item)
     for issue in got["issues"] + item.get("metadata_issues", []):
         add_issue(ctx, issue["kind"], issue["text"])
@@ -14017,7 +14097,8 @@ def add_side_notes(ep: Path, ctx: dict, item: dict) -> dict:
         previous = ctx.setdefault("source", {}).get("note_files", [])
         names = [str(p.relative_to(item["note_folder"]["dir"])) for p in got["read"]]
         ctx["source"]["note_files"] = list(dict.fromkeys(previous + names))
-    write_atomic(ep / "context.json", ctx, indent=1, default=str)
+    if write:
+        write_atomic(ep / "context.json", ctx, indent=1, default=str)
     return ctx
 
 
@@ -14133,7 +14214,7 @@ def unread_files(root: Path, det: dict, items: list[dict]) -> list[str]:
     parts = det["parts"] if det.get("parts") else [det]
     rdirs = [Path(r) for p in parts for r in p.get("roots") or []]
     vid_dirs = {Path(p).parent for p in files_under(root) if p.suffix.lower() in VIDEO_EXT}
-    notes = {p.resolve() for p in opened_notes(items) | absent_take_notes(items)}
+    notes = {_resolved(p) for p in opened_notes(items) | absent_take_notes(items)}
     notes |= {p for it in items for p in (it.get("root") or {}).get("metadata_read", ())}
     notes |= {(root / name).resolve() for name, _ in det.get("annotation_tables", [])}
     notes |= {Path(p).resolve() for it in items for p in it.get("rig_descriptions_naming") or ()}
@@ -14141,9 +14222,9 @@ def unread_files(root: Path, det: dict, items: list[dict]) -> list[str]:
     for p in files_under(root):
         x = p.suffix.lower()
         internal = any(r in p.parents and p.relative_to(r).parts[0] in ("data", "videos", "images", "audio") for r in rdirs)
-        if internal or p.resolve() in notes:
+        if internal or _resolved(p) in notes:
             continue
-        if any(p.resolve() in lerobot_metadata_paths(r) for r in rdirs):
+        if any(_resolved(p) in lerobot_metadata_paths(r) for r in rdirs):
             out.append(p.relative_to(root).as_posix())
             continue
         if x == ".jsonl" and next(_jsonl_rows(p), None) is None:
@@ -14799,9 +14880,10 @@ def table_rows_for(tables: list, item: dict) -> list[dict]:
     return got[:TABLE_MAX_ROWS_PER_EPISODE] if 0 < len(got) <= TABLE_MAX_ROWS_PER_EPISODE * 5 else []
 
 
-def add_table_notes(ep: Path, ctx: dict, rows: list[dict]) -> dict:
+def add_table_notes(ep: Path, ctx: dict, rows: list[dict], *, write: bool = True) -> dict:
     """The table rows that name an episode, added to its uploader notes (claims the model checks against the video),
-    and a task text among them (a column named for the task) as its instruction when it has none."""
+    and a task text among them (a column named for the task) as its instruction when it has none. write=False leaves
+    context.json to the caller (convert writes an episode's context once)."""
     if not rows:
         return ctx
     prev = ctx.get("uploader_notes", ctx.get("uploader_annotation"))
@@ -14819,7 +14901,8 @@ def add_table_notes(ep: Path, ctx: dict, rows: list[dict]) -> dict:
             ctx["instruction_note"] = "This instruction is the task text in a table the uploader sent with the episode."
             (ep / "instruction.txt").write_text(task + "\n")
     ctx.setdefault("source", {})["tables"] = sorted({r["table"] for r in rows})
-    write_atomic(ep / "context.json", ctx, indent=1, default=str)
+    if write:
+        write_atomic(ep / "context.json", ctx, indent=1, default=str)
     return ctx
 
 
@@ -14923,7 +15006,8 @@ def convert(root: Path, rig: str, out: Path, dataset: str, max_seconds: float, g
     root, bag_notes = ros2_bag.stage(root, out.parent / "upload_unpacked")
     opened = opened + bag_notes
     from prepare.hdf_metadata import authorized_sources
-    with authorized_sources([*files_under(root), *(p for folder in apart for p in files_under(folder))]):
+    with authorized_sources([*files_under(root), *(p for folder in apart for p in files_under(folder))]), \
+            upload_listings(out):
         return _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_context,
                                selected_file, opened, apart)
 
@@ -14970,7 +15054,6 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
     pairs = [(it, upload) for it in items] + alone
     det.setdefault("missing", []).extend(alone_notes)
     out.mkdir(parents=True, exist_ok=True)
-    total = 0.0
     report = {"format": det["format"], "version": det.get("version"), "rig": rig,
               "episodes": [], "skipped": [], "failed": [], "notes": [],
               "used": opened + list(det.get("used") or []), "missing": list(det.get("missing") or [])}
@@ -14980,6 +15063,23 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
     report['missing'].extend(archive_damage)
     past = f"past the first {max_seconds / 60:g} minutes"
     full = False
+    # The names in out before the next read, kept here as reads add and this loop removes folders, rather than listed
+    # for every episode: listing a folder of tens of thousands of episodes once per episode grew with their square. A
+    # read writes one folder, out/<episode_id>, and a failed read is cleaned up by what it left beside those names.
+    names = set(os.listdir(out))
+    work = _EpisodeWork(len(pairs))
+    try:
+        report = _read_and_finish(pairs, report, rig, out, dataset, max_seconds, root, archive_damage, past, full,
+                                  names, work)
+    finally:
+        work.close()
+    return report
+
+
+def _read_and_finish(pairs, report, rig, out, dataset, max_seconds, root, archive_damage, past, full, names, work):
+    """convert's loop over the planned episodes and the measures across them (_convert_upload)."""
+    from prepare.annotations import source_context, merge_source_contexts
+    total = 0.0
     for it, source in pairs:
         known = it["seconds"] if it["seconds"] is not None else 0.0      # unknown until converted; measured below
         first = not report["episodes"]
@@ -14988,7 +15088,6 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # in upload order, as the upload page chooses them (read.js chooseEpisodes)
             report["skipped"].append({"name": it["name"], "why": past})
             continue
-        before = {p.name for p in out.iterdir()}
         try:
             item_root = (it.get('root') or {}).get('dir')
             own_context = {}
@@ -15004,19 +15103,23 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # exception, not a list of expected types, is reported with its type, and what the reader left half
             # written is removed so no later step mistakes it for an episode.
             import shutil
-            for name in {p.name for p in out.iterdir()} - before:
+            left = set(os.listdir(out)) - names
+            for name in left:
                 shutil.rmtree(out / name, ignore_errors=True)
+            names |= {name for name in left if os.path.lexists(out / name)}
             why = plain_error(e) if isinstance(e, (ValueError, OSError)) else f"it could not be read ({type(e).__name__}: {e})"
             report["failed"].append({"name": it["name"], "why": why})
             print(f"convert: {it['name']}: {type(e).__name__}: {e}", file=sys.stderr)
             continue
+        names.add(ctx['episode_id'])
+        context_path = out / ctx['episode_id'] / 'context.json'
         if item_root and own_issues:
             add_part_issues(ctx, own_issues)
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            work.write(context_path, ctx)
         if archive_damage:
             for damage in archive_damage:
                 add_issue(ctx, 'archive_damaged', damage)
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            work.write(context_path, ctx)
         # an HDF5 reader merges the upload's scope with the file's own (convert_hdf5), so its context already holds the
         # declared task mode the two agree on, and none when they disagree
         if 'task_mode' in scope and it['kind'] != 'hdf5':
@@ -15026,28 +15129,37 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             if ctx.get('collection_note') and ctx['collection_note'] not in notes:
                 notes.append(ctx['collection_note'])
             ctx['collection_note'] = '\n'.join(notes)
+        # Each step below changed ctx and then wrote all of it to context.json, up to five whole writes an episode.
+        # Nothing between them reads the file, so only the last write is made, once (stale), with the same bytes.
+        stale = False
         if (ctx.get('source') or {}).get('atomic_action_spans') and declares_openaoe(root, scope):
             openaoe_notes(ctx, Path(str((it.get("files") or [""])[0])).parent.name)
-            write_atomic(out / ctx["episode_id"] / "context.json", ctx, indent=1, default=str)
+            stale = True
         if len(scope) > 1:
             from prepare.annotations import represented_scope
             it['scope_metadata_read'] = represented_scope(ctx, [source["metadata_root"],
                                                                 *([Path(item_root)] if item_root else [])])
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            stale = True
         if it.get("side_notes"):
-            ctx = add_side_notes(out / ctx["episode_id"], ctx, it["side_notes"])
+            ctx = add_side_notes(out / ctx["episode_id"], ctx, it["side_notes"], write=False)
+            stale = True
         metadata_issues = (it.get("root") or {}).get("metadata_issues", [])
         if metadata_issues:
             for issue in metadata_issues:
                 add_issue(ctx, issue["kind"], issue["text"])
                 if issue["text"] not in report["missing"]:
                     report["missing"].append(issue["text"])
-            write_atomic(out / ctx["episode_id"] / "context.json", ctx, indent=1, default=str)
+            stale = True
         if source["tables"]:
-            ctx = add_table_notes(out / ctx["episode_id"], ctx, table_rows_for(source["tables"], it))
+            rows = table_rows_for(source["tables"], it)
+            ctx = add_table_notes(out / ctx["episode_id"], ctx, rows, write=False)
+            stale = stale or bool(rows)
+        if stale:
+            work.write(context_path, ctx)
         secs = float(episode_seconds(ctx, ep_dir=out / ctx["episode_id"]))
         if first and secs > max_seconds + 1:
             # one recording longer than the whole limit: its first max_seconds are labelled, never nothing
+            work.wait(context_path)
             ctx = trim_episode(out / ctx["episode_id"], max_seconds)
             report["used"].append(f"{it['name']} is {secs / 60:.1f} minutes long; its first {max_seconds / 60:g} minutes "
                                   "were labelled.")
@@ -15056,6 +15168,7 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # the measured length is longer than the file's header claimed: never label past the cap, and never delete
             # what fits under it; its first minutes up to the cap are labelled, as the first episode's are
             room = max_seconds - total
+            work.wait(context_path)
             if room >= TRIM_MIN_S:
                 ctx = trim_episode(out / ctx["episode_id"], room)
                 report["used"].append(f"{it['name']} is {secs / 60:.1f} minutes long, longer than its file's header "
@@ -15068,6 +15181,8 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             else:
                 import shutil
                 shutil.rmtree(out / ctx["episode_id"], ignore_errors=True)
+                if not os.path.lexists(out / ctx["episode_id"]):
+                    names.discard(ctx["episode_id"])
                 report["skipped"].append({"name": it["name"], "why": past})
             continue
         total += secs
@@ -15075,17 +15190,17 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
         # within a second of the limit the minutes are used up, as the upload page counts them (read.js
         # chooseEpisodes): a later episode is listed, never converted and then deleted for not fitting
         full = full or total >= max_seconds - 1
-    used, missing = sensor_lines(out, report["episodes"])
+    work.drain()
+    ids = [e["episode_id"] for e in report["episodes"]]
+    # every accepted episode's files read once, on the workers, for the report's sensor lines and the measures below
+    readings = work.map(functools.partial(_episode_readings, str(out)), ids)
+    used, missing = _sensor_report(report["episodes"], [r["sensor_files"] for r in readings])
     report["used"] += used
     report["missing"] += missing
     notes = sorted({e["state_note"] for e in report["episodes"] if e.get("state_note")})
     report["notes"] += notes
     report["seconds"] = round(total, 2)
-    ids = [e["episode_id"] for e in report["episodes"]]
-    measure_gripper_range(out, ids)
-    measure_depth_ranges(out, ids)
-    measure_signal_scales(out, ids)
-    measure_contacts(out, ids)
+    _measure_across(out, ids, readings, work)
     return report
 
 
@@ -15093,13 +15208,22 @@ def sensor_lines(out: Path, episodes: list[dict]) -> tuple[list[str], list[str]]
     """(used, missing) report lines saying exactly what became of each sensor file (source "sensor_files", written by
     note_sensors): on how many episodes it was placed by its own clock, placed from both starts, or listed with the
     reason. A file listed on every episode it went with is in missing, any other in used."""
-    by: dict[str, dict[str, list[str]]] = {}
+    files = []
     for e in episodes:
         try:
             ctx = json.loads((Path(out) / e["episode_id"] / "context.json").read_text())
         except (OSError, ValueError):  # named when the board is built (context_unreadable)
+            files.append(None)
             continue
-        for name, how in ((ctx.get("source") or {}).get("sensor_files") or {}).items():
+        files.append((ctx.get("source") or {}).get("sensor_files") or {})
+    return _sensor_report(episodes, files)
+
+
+def _sensor_report(episodes: list[dict], files: list) -> tuple[list[str], list[str]]:
+    """sensor_lines from each episode's sensor_files as its context.json gives them (None: it does not read)."""
+    by: dict[str, dict[str, list[str]]] = {}
+    for e, sensor_files in zip(episodes, files):
+        for name, how in (sensor_files or {}).items():
             by.setdefault(name, {}).setdefault(how, []).append(e["name"])
     used, missing = [], []
     count = lambda xs: f"{len(xs)} episode{'s' if len(xs) != 1 else ''}"
@@ -15132,34 +15256,14 @@ def episode_row(it: dict, ctx: dict, secs: float) -> dict:
 def measure_contacts(out: Path, ids: list[str]) -> int:
     """Each episode's contacts (label/contacts.py), found with the upload's signal scales and written as
     context["contacts"], so the labeller, the checks and the board read one list. Returns how many were found."""
-    from label import contacts as lc
-    from label import episode as me
     total = 0
     for i in ids:
-        d = Path(out) / i
-        if not (d / "signals.npz").exists():
+        if not (Path(out) / i / "signals.npz").exists():
             continue
-        try:
-            ep = me.load(d)
-            sig = ep.get("signals") or {}
-            n = len(next(iter(sig.values()))) if sig else 0
-            found = lc.find(sig, ep.get("signal_meta") or {}, np.array([me.frame_time(ep, k) for k in range(n)]))
-        except Exception as e:  # noqa: BLE001 - one episode whose contacts cannot be measured is named, the rest go on
-            print(f"contacts: {i}: {type(e).__name__}: {e}", file=sys.stderr)
-            # the episode says its contacts were not measured, so no contact list never reads as no contact. One
-            # whose context does not read is reported when it is built (context_unreadable)
-            try:
-                ctx = json.loads((d / "context.json").read_text())
-            except (OSError, ValueError):
-                continue
-            add_issue(ctx, "part_unreadable", f"The contacts could not be measured from the recorded signals "
-                      f"({type(e).__name__}); the episode keeps its cameras and signals without them.")
-            write_atomic(d / "context.json", ctx, indent=1, default=str)
-            continue
-        ctx = json.loads((d / "context.json").read_text())
-        ctx["contacts"] = found
-        write_atomic(d / "context.json", ctx, indent=1, default=str)
-        total += len(found)
+        found, said = _finish_episode(str(out), (i, None, {}, True))
+        if said:
+            print(said, file=sys.stderr)
+        total += found
     return total
 
 
@@ -15212,7 +15316,6 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
     upload (label/signals.py), written into each episode's context.json signal entry as "rest" and "swing", so the
     activity of a glove's pressure, and the colour of its map on the board, mean the same raw distance from rest in
     every episode: a light touch in one episode never looks like a hard grip in another."""
-    from label import signals as sg
     rows, where = {}, {}
     for i in ids:
         d = Path(out) / i
@@ -15226,6 +15329,22 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
                 if s["key"] in z.files and int(s.get("dims") or 0) <= SIGNAL_MAX_VALUES:
                     rows.setdefault(s["name"], []).append(np.asarray(z[s["key"]], dtype=np.float64))
                     where.setdefault(s["name"], []).append(d)
+    scales = _signal_scales(rows)
+    for name, sc in scales.items():
+        for d in set(where[name]):
+            p = d / "context.json"
+            ctx = json.loads(p.read_text())
+            for s in ctx.get("signals") or []:
+                if s["name"] == name:
+                    s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
+                                                                             "episodes of this upload")
+            write_atomic(p, ctx, indent=1, default=str)
+    return scales
+
+
+def _signal_scales(rows: dict) -> dict:
+    """{signal name: {"rest", "swing", "episodes"}} from {name: [each episode's rows]} (measure_signal_scales)."""
+    from label import signals as sg
     scales = {}
     for name, arrs in rows.items():
         if len({a.shape[1] for a in arrs}) != 1:
@@ -15238,15 +15357,6 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
         _, swing = sg._distance(a, rest)
         scales[name] = {"rest": [round(float(x), 6) for x in rest], "swing": round(float(swing), 6),
                         "episodes": len(arrs)}
-    for name, sc in scales.items():
-        for d in set(where[name]):
-            p = d / "context.json"
-            ctx = json.loads(p.read_text())
-            for s in ctx.get("signals") or []:
-                if s["name"] == name:
-                    s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
-                                                                             "episodes of this upload")
-            write_atomic(p, ctx, indent=1, default=str)
     return scales
 
 
@@ -15269,16 +15379,217 @@ def measure_gripper_range(out: Path, ids: list[str]) -> list | None:
         width = state_arm_width(ctxs[d])
         if st.ndim == 2 and st.shape[1] % width == 0:
             vals.append(np.asarray(st[:, width - 1::width], dtype=np.float64).ravel())
-    if not vals:
+    rng = _gripper_range(vals)
+    if rng is None:
         return None
-    v = np.concatenate(vals)
-    v = v[np.isfinite(v)]
-    if not len(v):
-        return None
-    rng = [round(float(np.percentile(v, 0.5)), 6), round(float(np.percentile(v, 99.5)), 6)]
     for d in todo:
         c = ctxs[d]
         c["gripper_range"] = rng
         c["gripper_range_note"] = f"measured across the {len(todo)} episodes of this upload"
         write_atomic(d / "context.json", c, indent=1, default=str)
     return rng
+
+
+def _gripper_range(vals: list) -> list | None:
+    """[shut, open] from each episode's gripper readings (measure_gripper_range), or None when there are none."""
+    if not vals:
+        return None
+    v = np.concatenate(vals)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return None
+    return [round(float(np.percentile(v, 0.5)), 6), round(float(np.percentile(v, 99.5)), 6)]
+
+
+# ---------------------------------------------------------------- convert's per-episode file work, on worker processes
+#
+# Past its reads, convert writes each episode's context.json and reads every episode's files again to measure ranges
+# across the upload (_measure_across). On a network volume each file opened costs milliseconds, and context.json is
+# written as indented JSON, which Python encodes without its C encoder, so done one episode at a time this was about
+# 0.14s an episode: 3.4h for an upload of 87k episodes. Each of these steps reads or writes one episode's files only, so
+# they run on PARALLEL workers (forked processes) while the loop goes on in order, and every file still ends with the
+# bytes the one-at-a-time code wrote: a write is queued with a copy of the context taken when it is asked for, a later
+# step that reads the file waits for it (_EpisodeWork.wait), and the measures collect their results in episode order.
+
+CONVERT_WORKERS: int | None = None    # worker processes; None: ARGUS_CONVERT_WORKERS, else the CPUs this process may use
+PARALLEL_FROM = 64                    # an upload of fewer episodes does this work in its own process
+QUEUED_WRITES = 512                   # context writes queued at once, beyond which the loop waits for the oldest
+
+
+def convert_workers() -> int:
+    if CONVERT_WORKERS:
+        return int(CONVERT_WORKERS)
+    if os.environ.get("ARGUS_CONVERT_WORKERS"):
+        return max(1, int(os.environ["ARGUS_CONVERT_WORKERS"]))
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
+class _EpisodeWork:
+    """Writes and reads of single episodes' files for one convert, on a pool of forked worker processes when the
+    upload holds PARALLEL_FROM episodes or more (and the platform forks safely, Linux), in this process otherwise."""
+
+    def __init__(self, episodes: int):
+        self.pool, self.pending = None, collections.OrderedDict()
+        workers = convert_workers()
+        if episodes >= PARALLEL_FROM and workers > 1 and sys.platform.startswith("linux"):
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            from label import contacts, episode, signals  # noqa: F401 - imported before the fork, not in each worker
+            self.pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
+            self.workers = workers
+
+    def write(self, path: Path, ctx: dict) -> None:
+        """write_atomic(path, ctx, indent=1, default=str), as ctx is now, after any write of path still queued."""
+        self.wait(path)
+        if self.pool is None:
+            write_atomic(path, ctx, indent=1, default=str)
+            return
+        import pickle
+        try:
+            blob = pickle.dumps(ctx, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception:  # noqa: BLE001 - a context that does not pickle is written here, as it always was
+            write_atomic(path, ctx, indent=1, default=str)
+            return
+        while len(self.pending) >= QUEUED_WRITES:
+            self.pending.popitem(last=False)[1].result()
+        self.pending[Path(path)] = self.pool.submit(_write_context, str(path), blob)
+
+    def wait(self, path: Path) -> None:
+        """Return once a queued write of path is on disk (raising what it raised)."""
+        fut = self.pending.pop(Path(path), None)
+        if fut is not None:
+            fut.result()
+
+    def drain(self) -> None:
+        while self.pending:
+            self.pending.popitem(last=False)[1].result()
+
+    def map(self, fn, items: list) -> list:
+        """[fn(x) for x in items], in order, on the workers when there are any."""
+        if self.pool is None:
+            return [fn(x) for x in items]
+        return list(self.pool.map(fn, items, chunksize=max(1, min(64, len(items) // (self.workers * 8) or 1))))
+
+    def close(self) -> None:
+        if self.pool is not None:
+            try:
+                self.drain()
+            finally:
+                self.pool.shutdown(wait=True)
+                self.pool = None
+
+
+def _write_context(path: str, blob: bytes) -> None:
+    import pickle
+    write_atomic(Path(path), pickle.loads(blob), indent=1, default=str)
+
+
+def _episode_readings(out: str, i: str) -> dict:
+    """What the report and the measures across the upload read of one accepted episode: its context's sensor_files
+    (None when it does not read, as sensor_lines skips it), its gripper readings when measure_gripper_range would
+    measure it, its signal rows as measure_signal_scales takes them, and whether it has depth.json and signals.npz.
+    A context.json that does not read raises where those functions raised."""
+    d = Path(out) / i
+    p = d / "context.json"
+    got = {"sensor_files": None, "gripper_todo": False, "gripper": None, "signals": [],
+           "depth": (d / "depth.json").exists(), "contacts": (d / "signals.npz").exists()}
+    try:
+        ctx, error = json.loads(p.read_text()), None
+    except (OSError, ValueError) as e:
+        ctx, error = None, e
+    if ctx is not None:
+        got["sensor_files"] = (ctx.get("source") or {}).get("sensor_files") or {}
+    if (d / "state.npz").exists():
+        if error is not None:
+            raise error
+        if ctx.get("state_kind") in ("joints", "ee_pose") and "gripper_range" not in ctx:
+            got["gripper_todo"] = True
+            with np.load(d / "state.npz") as z:
+                st = z["state"]
+            width = state_arm_width(ctx)
+            if st.ndim == 2 and st.shape[1] % width == 0:
+                got["gripper"] = np.asarray(st[:, width - 1::width], dtype=np.float64).ravel()
+    if got["contacts"] and p.exists():
+        if error is not None:
+            raise error
+        with np.load(d / "signals.npz") as z:
+            for s in ctx.get("signals") or []:
+                if s["key"] in z.files and int(s.get("dims") or 0) <= SIGNAL_MAX_VALUES:
+                    got["signals"].append((s["name"], np.asarray(z[s["key"]], dtype=np.float64)))
+    return got
+
+
+def _measure_across(out: Path, ids: list[str], readings: list[dict], work: _EpisodeWork) -> None:
+    """measure_gripper_range, measure_depth_ranges, measure_signal_scales and measure_contacts over the accepted
+    episodes, with the same files as running them one after another: the ranges come from readings (one read of each
+    episode, _episode_readings), and each episode's context.json is then written once with all of them
+    (_finish_episode), not once per measure and once more per signal."""
+    out = Path(out)
+    todo = [i for i, r in zip(ids, readings) if r["gripper_todo"]]
+    rng = _gripper_range([r["gripper"] for r in readings if r["gripper"] is not None]) if todo else None
+    grip = {i: (rng, f"measured across the {len(todo)} episodes of this upload") for i in todo} if rng else {}
+    measure_depth_ranges(out, [i for i, r in zip(ids, readings) if r["depth"]])
+    rows, where = {}, {}
+    for i, r in zip(ids, readings):
+        for name, a in r["signals"]:
+            rows.setdefault(name, []).append(a)
+            where.setdefault(name, []).append(i)
+    scales = _signal_scales(rows)
+    per = {}
+    for name, sc in scales.items():
+        for i in set(where[name]):
+            per.setdefault(i, {})[name] = sc
+    jobs = [(i, grip.get(i), per.get(i, {}), r["contacts"]) for i, r in zip(ids, readings)]
+    for _, said in work.map(functools.partial(_finish_episode, str(out)), jobs):
+        if said:
+            print(said, file=sys.stderr)
+
+
+def _finish_episode(out: str, job: tuple) -> tuple[int, str | None]:
+    """One episode's part of _measure_across: (episode id, (gripper range, its note) or None, {signal name: scale},
+    whether to find its contacts). Its context.json is written once, as measure_gripper_range, measure_signal_scales
+    and then measure_contacts would leave it. Returns (contacts found, the line measure_contacts prints or None)."""
+    from label import contacts as lc
+    from label import episode as me
+    i, grip, scales, contacts = job
+    d = Path(out) / i
+    p = d / "context.json"
+    ctx = None
+    if grip is not None or scales:
+        ctx = json.loads(p.read_text())
+        if grip is not None:
+            ctx["gripper_range"] = grip[0]
+            ctx["gripper_range_note"] = grip[1]
+        for s in ctx.get("signals") or []:
+            sc = scales.get(s["name"])
+            if sc is not None:
+                s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
+                                                                         "episodes of this upload")
+    if not contacts:
+        if ctx is not None:
+            write_atomic(p, ctx, indent=1, default=str)
+        return 0, None
+    try:
+        # the episode as the file will read once written, so the contacts are found with its scales
+        ep = me.load(d, None if ctx is None else json.loads(json.dumps(ctx)))
+        sig = ep.get("signals") or {}
+        n = len(next(iter(sig.values()))) if sig else 0
+        found = lc.find(sig, ep.get("signal_meta") or {}, np.array([me.frame_time(ep, k) for k in range(n)]))
+    except Exception as e:  # noqa: BLE001 - one episode whose contacts cannot be measured is named, the rest go on
+        said = f"contacts: {i}: {type(e).__name__}: {e}"
+        # the episode says its contacts were not measured, so no contact list never reads as no contact. One whose
+        # context does not read is reported when it is built (context_unreadable)
+        if ctx is None:
+            try:
+                ctx = json.loads(p.read_text())
+            except (OSError, ValueError):
+                return 0, said
+        add_issue(ctx, "part_unreadable", f"The contacts could not be measured from the recorded signals "
+                  f"({type(e).__name__}); the episode keeps its cameras and signals without them.")
+        write_atomic(p, ctx, indent=1, default=str)
+        return 0, said
+    if ctx is None:
+        ctx = json.loads(p.read_text())
+    ctx["contacts"] = found
+    write_atomic(p, ctx, indent=1, default=str)
+    return len(found), None
