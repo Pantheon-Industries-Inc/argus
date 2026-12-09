@@ -375,6 +375,19 @@ HANDHELD_EDITS = [
 ]
 
 
+# An approved edit (2026-12-09) to the robot rigs' completion rules: work that builds on the goal does not undo it, so
+# "pick up the cube" followed by carrying it to the tray reads success, not success then undone. Measured on ALOHA
+# cups_open (10 of 10 verdicts kept) and the SO-101 episode before it landed.
+BUILT_ON_GOAL = ("  use it when the full predicate was actually seen to hold, not when the task merely came\n  close.\n",
+                 "  use it when the full predicate was actually seen to hold, not when the task merely came\n  close.\n"
+                 "  Later work that builds on the goal does not undo it. When the instruction names a stage of\n"
+                 "  larger work the demonstrator carries on with (pick up the cube, then carry it to the tray\n"
+                 "  and release it there), the goal's end state ends because the work moves past it, not\n"
+                 "  because anything reverses it: the outcome is success, and completed_at_s is the frame the\n"
+                 "  goal was reached, since the result counts as held while the work builds on it. An undo\n"
+                 "  reverses or loses the result: a reset for the next attempt, a knock or a drop, or the object\n"
+                 "  put back where it came from.\n")
+
 def _robot_expected(rig, recorded, steps):
     """Main's episode prompt with the list of tasks after its completion, the task rules (and the step rules) before
     the granularity note, and that note naming the tasks; the handheld gripper's also has its camera side check."""
@@ -385,6 +398,8 @@ def _robot_expected(rig, recorded, steps):
         for old, new in HANDHELD_EDITS:
             assert expected.count(old) == 1, old[:60]
             expected = expected.replace(old, new)
+    assert expected.count(BUILT_ON_GOAL[0]) == 1
+    expected = expected.replace(*BUILT_ON_GOAL)
     end = '    "reason": "<if not a clean success, why>"\n  },\n'
     assert expected.count(end) == 1
     note = '     "note": "<if not a clean success, why>"}'
