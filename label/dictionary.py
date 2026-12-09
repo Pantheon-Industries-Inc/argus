@@ -22,7 +22,7 @@ SCHEMA = 1
 CHUNK_VALUES = 65_536
 REQUEST_BYTES = 512_000
 RESPONSE_BYTES = 256_000
-MODEL = "openai/gpt-6-sol"
+MODEL = "openai/gpt-6.2-sol"
 REASONING = "low"
 # The interpretation's answer is at least MAX_TOKENS and at most MAX_OUTPUT_TOKENS; the
 # output limit adds reasoning room at REASONING (request_plan).

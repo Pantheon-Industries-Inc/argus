@@ -75,18 +75,21 @@ OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 # OpenRouter credits usage to an app, in its rankings and on each model's Apps tab, only when requests send HTTP-Referer
 # https://openrouter.ai/docs/app-attribution
 OPENROUTER_APP_HEADERS = {"HTTP-Referer": "https://pantheon.inc/research/argus", "X-OpenRouter-Title": "Argus"}
-DEFAULT_MODEL = "openai/gpt-6-astra"
+DEFAULT_MODEL = "openai/gpt-6.2-astra"
 DETAIL = "high"
 GRID_COLS = 4
 
-# gpt-6-astra's input list price (USD per token); gate/score.py prices prompt cache reads and writes from it
-PRICE_IN = 1.0e-5
+# the default model's input list price (USD per token); gate/score.py prices prompt cache writes from it
+PRICE_IN = 8.0e-6
 # OpenAI list prices (USD per token: input, cached input, output), and from LONG_PROMPT_TOKENS prompt tokens the
 # long-context ones, for a call sent straight to OpenAI, whose response carries tokens but no cost
 OPENAI_PRICES = {"gpt-6-astra": ((1.0e-5, 1.0e-6, 5.0e-5), (2.0e-5, 2.0e-6, 7.5e-5)),
                  "gpt-6-sol": ((2.0e-6, 2.0e-7, 1.0e-5), (4.0e-6, 4.0e-7, 1.5e-5)),
                  # Standard pricing: https://developers.openai.com/api/docs/models/gpt-6.1-sol
-                 "gpt-6.1-sol": ((2.0e-6, 1.0e-7, 1.0e-5), (4.0e-6, 2.0e-7, 1.5e-5))}
+                 "gpt-6.1-sol": ((2.0e-6, 1.0e-7, 1.0e-5), (4.0e-6, 2.0e-7, 1.5e-5)),
+                 # Standard pricing: https://developers.openai.com/api/docs/models/gpt-6.2-astra and gpt-6.2-sol
+                 "gpt-6.2-astra": ((8.0e-6, 4.0e-7, 4.0e-5), (1.6e-5, 8.0e-7, 6.0e-5)),
+                 "gpt-6.2-sol": ((2.0e-6, 1.0e-7, 1.0e-5), (4.0e-6, 2.0e-7, 1.5e-5))}
 LONG_PROMPT_TOKENS = 272000
 
 # Requests carry at most 500 images, and at most me.image_limit_bytes(model) of images as the provider counts them
