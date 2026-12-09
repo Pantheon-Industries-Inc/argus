@@ -326,6 +326,27 @@ RATE_LIMIT_ATTEMPTS = 8
 RATE_LIMITED_TEXT = re.compile(r'rate[- ]limit|too many requests', re.IGNORECASE)
 
 
+# OpenRouter holds what every request in flight may cost (its input and max_tokens at the endpoint's prices) against a
+# budget of part of the account's balance, and refuses a request past it with 402, metadata.reason
+# in_flight_budget_exhausted, before any provider runs (https://openrouter.ai/docs/api-reference/limits). Measured
+# 2026-12-09: a $256 balance admitted 160 of 400 requests sent at once at max_tokens 64000 on gpt-6.2-sol. The budget
+# frees as requests finish, so the refusal is a wait, never a spent key. weight_exceeds_budget (one request larger
+# than the whole budget) is not: only more credit helps it, so it stays a credit refusal.
+IN_FLIGHT_FULL = 'in_flight_budget_exhausted'
+
+
+def in_flight_full(code: int, body: str) -> bool:
+    if code != 402:
+        return False
+    try:
+        meta = (json.loads(body).get('error') or {}).get('metadata') or {}
+        if isinstance(meta, dict) and meta.get('reason') == IN_FLIGHT_FULL:
+            return True
+    except (ValueError, AttributeError):
+        pass
+    return 'given your current in-flight requests' in str(body)
+
+
 def rate_limited_text(text) -> bool:
     return bool(text) and bool(RATE_LIMITED_TEXT.search(str(text)))
 
@@ -610,6 +631,13 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
             last = (f"HTTP 200 carrying error {e.code}" if isinstance(e, ErrorInReply) else f"HTTP {e.code}") + f": {text[:300]}"
             if flex and e.code in TRANSIENT_STATUS:
                 tier.note_rejection()
+            if paced and in_flight_full(e.code, text):
+                # the account's in-flight budget is full: nothing ran and the key is not spent, so wait as for a rate
+                # limit and send again (read as out of credit, it retired every key of a busy account)
+                if rate_limited(e.code, e.headers, text):
+                    continue
+                raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=e.code,
+                                    verified_unpaid=clean, stage='rejected') from e
             cap = None if isinstance(e, ErrorInReply) or url != OPENROUTER_URL else budget_cap_source(e.code, text)
             if cap:
                 # a budget cap refuses before any provider runs: on a first attempt it retires the key like a 402
