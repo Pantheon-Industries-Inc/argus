@@ -143,9 +143,11 @@ def is_episode_dir(ep_dir: Path) -> bool:
     return (Path(ep_dir) / "context.json").exists() and (Path(ep_dir) / "sources.json").exists()
 
 
-def load(ep_dir: Path) -> dict:
+def load(ep_dir: Path, context: dict | None = None) -> dict:
+    """The episode in ep_dir. context, when given, is its context.json as already read (a dict of its own, which this
+    changes), so a caller about to write the file can load the episode from what it will write."""
     ep_dir = Path(ep_dir)
-    ctx = json.loads((ep_dir / "context.json").read_text())
+    ctx = json.loads((ep_dir / "context.json").read_text()) if context is None else context
     from prepare.formats import clock_context
     ctx = clock_context(ctx)
     from label.dictionary_editor import for_episode

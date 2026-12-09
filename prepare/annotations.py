@@ -331,13 +331,18 @@ def language_spans(values, times, source, column, *, frame_indices=None):
 
 def metadata_value(value):
     """JSON representations of recorded metadata types, with binary and datetime types kept explicit."""
+    return _metadata_leaves(original(value))
+
+
+def _metadata_leaves(value):
+    """metadata_value of a value original() has already converted: converting it again changes nothing, so the tree is
+    walked once rather than converted again at every level of it."""
     import datetime
     import decimal
-    value = original(value)
     if isinstance(value, dict):
-        return {k: metadata_value(v) for k, v in value.items()}
+        return {k: _metadata_leaves(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [metadata_value(v) for v in value]
+        return [_metadata_leaves(v) for v in value]
     if isinstance(value, bytes):
         return {'recorded_type': 'bytes', 'hex': value.hex()}
     if isinstance(value, (datetime.date, datetime.time)):
@@ -384,8 +389,12 @@ def episode_metadata(meta, read_jsonl):
                 with pd.option_context("future.infer_string", False):
                     df = pd.read_parquet(path)
                 rows = []
+                # a column's cells as iloc gives them (Series._ixs is self._values[i]), taken once per column rather
+                # than through iloc once per cell
+                cols = [(k, df[k]._values) for k in df.columns] if df.columns.is_unique else None
                 for number, index in enumerate(df.index):
-                    row = {k: original(df[k].iloc[number]) for k in df.columns}
+                    row = ({k: original(values[number]) for k, values in cols} if cols is not None else
+                           {k: original(df[k].iloc[number]) for k in df.columns})
                     if df.index.name is not None:
                         row.setdefault(df.index.name, original(index))
                     rows.append((number, row))
