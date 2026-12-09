@@ -94,6 +94,12 @@ LONG_PROMPT_TOKENS = 272000
 # OpenRouter bills a prompt's uncached tokens as a cache write, at 1.25 times the input list price (gpt-6.2-sol: $2.50
 # per million against $2.00), so a bound priced at the list rate could fall short of a call it holds.
 CACHE_WRITE_MULTIPLIER = 1.25
+# The longest the rest of a batch wait for the first reply of each cache variant (cache_warmup). Short episodes are
+# answered well inside it and keep the cache; a long ego part takes about 4min to answer, and its followers sharing
+# only the instructions (about 10K tokens, $0.011 at flex) is not worth doubling the job's wall time. A follower sent
+# before the first reply gets no cache from it: on 2026-12-09 an Egocentric-10K part sent 39s after the first on the
+# flex tier read 8,290 cached tokens, the same as the first, both from earlier runs
+CACHE_WARMUP_S = float(os.environ.get("ARGUS_CACHE_WARMUP_S", 60))
 # Image tokens for a listed OpenAI model, as a multiple of estimate_image_tokens. gpt-6.2-sol billed 2,113, 1,268, 1,921
 # and 687 tokens for images the estimate put at 2,031, 1,246, 1,853 and 707 (at most 4% over), so 1.25 still covers it.
 IMAGE_ESTIMATE_MARGIN = 1.25
@@ -3138,8 +3144,8 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     try:
         if warm:
             print(f"cache warm-up: {len(warm)} episode(s) first, one per prompt variant, then the other "
-                  f"{len(todo) - len(warm)}", flush=True)
-            wait(futures)
+                  f"{len(todo) - len(warm)} after {CACHE_WARMUP_S:g}s", flush=True)
+            wait(futures, timeout=CACHE_WARMUP_S)
         futures += [ex.submit(work, ep) for ep in todo if ep not in warm]
         for f in as_completed(futures):
             status, ep, info = f.result()
@@ -3367,8 +3373,9 @@ def cache_variant(ep: Path) -> tuple | None:
 
 
 def cache_warmup(todo: list[Path], *, concurrency: int, dry: bool) -> list[Path]:
-    """The episodes sent alone ahead of the rest: the first of each cache variant (cache_variant). A batch sent all at
-    once finds nothing cached, since no request has been answered when the others go out: 18 HIW-500 episodes sent
+    """The episodes sent alone ahead of the rest: the first of each cache variant (cache_variant). The rest go once
+    they are answered, or after CACHE_WARMUP_S if that is sooner. A batch sent all at once finds nothing cached,
+    since no request has been answered when the others go out: 18 HIW-500 episodes sent
     together on 2026-11-01 had 0 cached prompt tokens and cost $2.97, against 79% cached and $1.93 for the same
     episodes sent after a warm prefix. None for a dry run, one request at a time, a batch of one variant per episode,
     or with ARGUS_CACHE_WARMUP=0."""
