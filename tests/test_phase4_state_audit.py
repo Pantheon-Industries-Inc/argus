@@ -407,7 +407,8 @@ def test_unqualified_commands_remain_signals_beside_valid_state(tmp_path):
     assert any(s['name'] == 'action' for s in ctx['signals'])
 
 
-@pytest.mark.parametrize('unit,expected', [(None, False), ('degrees', True), ('rad', True)])
+# a sensor_msgs/JointState with no units reads its revolute arm joints as radians (REP 103), its gripper as unknown
+@pytest.mark.parametrize('unit,expected', [(None, True), ('degrees', True), ('rad', True)])
 def test_mcap_joint_units_survive_decode_and_native_name_order(tmp_path, unit, expected):
     from test_formats import _json_mcap
     path = tmp_path / 'joint.mcap'
@@ -437,6 +438,26 @@ def test_mcap_joint_units_survive_decode_and_native_name_order(tmp_path, unit, e
     else:
         assert note and 'unit' in note
         assert formats.state_fields(streams, state, action) == {}
+
+
+@pytest.mark.parametrize('first', ['linear_rail_joint', 'torso_lift_joint', 'z_slider_joint', 'prismatic_joint1'])
+def test_an_undeclared_prismatic_joint_state_is_not_read_as_radians(tmp_path, first):
+    """REP 103 gives a prismatic JointState position in metres: a joint named for a rail, a lift, a slider or a linear
+    axis keeps no unit, so its arm stays out of the kinematic checks instead of reading metres as radians, while the
+    revolute joints beside it still read as radians and a declared unit still wins."""
+    from types import SimpleNamespace
+    from test_formats import _json_mcap
+    path = tmp_path / 'joint.mcap'
+    names = [first] + JOINTS[1:] + ['gripper']
+    _json_mcap(path, {'/left/joint_states': [(i / 30, {'name': names, 'position': [i / 100 + k / 10 for k in range(7)]})
+                                             for i in range(8)]}, 1000)
+    q = 1000 + np.arange(8) / 30
+    streams = formats.mcap_joint_streams([path], q)
+    state, _, note = formats.joint_state(streams, q)
+    assert state is None and note and 'unit' in note
+    schema = SimpleNamespace(name='sensor_msgs/msg/JointState')
+    assert formats.ros_joint_units(schema, [('position', 7)], names, [None] * 7) == [None] + ['rad'] * 5 + [None]
+    assert formats.ros_joint_units(schema, [('position', 7)], names, ['m'] + [None] * 6)[0] == 'm'
 
 
 @pytest.mark.parametrize('metadata,expected', [({}, 'joints'), ({'units': 'radians'}, 'joints'),

@@ -10811,18 +10811,23 @@ def join_joint_pieces(held: dict, more: dict) -> dict | None:
 
 ROS_JOINT_STATE = re.compile(r"(^|/)sensor_msgs/(msg/)?JointState$")
 GRIPPER_WORDS = ("gripper", "finger", "fingers", "jaw", "claw", "hand", "ee")
+# a JointState position of a prismatic joint is in metres (REP 103): a joint named for a rail, a lift, a slider or a
+# linear axis
+PRISMATIC_WORDS = ("rail", "slider", "slide", "lift", "linear", "prismatic", "elevator", "telescopic")
 
 
 def ros_joint_units(schema, fields, names, units: list) -> list:
     """The units of a sensor_msgs/JointState row by ROS convention (REP 103): its positions are radians for revolute
     joints. The message has no units field, so without this every ROS recording reads as undeclared. A value named
-    for a gripper (its opening is in radians, metres or a raw count, by robot) stays unknown, and any unit the
-    channel or message declares wins over the convention."""
+    for a gripper (its opening is in radians, metres or a raw count, by robot) stays unknown, as does one named for a
+    prismatic joint (PRISMATIC_WORDS), whose position REP 103 gives in metres, and any unit the channel or message
+    declares wins over the convention."""
     name = getattr(schema, "name", "") or ""
     if not ROS_JOINT_STATE.search(name) or not fields or fields[0][0] != "position":
         return units
     width = fields[0][1]
-    return [u if u is not None or i >= width or (names and _names_word(names[i], GRIPPER_WORDS)) else "rad"
+    named = lambda i, words: bool(names) and i < len(names) and _names_word(names[i], words)
+    return [u if u is not None or i >= width or named(i, GRIPPER_WORDS) or named(i, PRISMATIC_WORDS) else "rad"
             for i, u in enumerate(units)]
 
 
