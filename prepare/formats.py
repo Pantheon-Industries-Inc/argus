@@ -8824,14 +8824,35 @@ def plan_mcap(det: dict, root: Path) -> list[dict]:
         try:
             with open(f, "rb") as fh:
                 s = make_reader(fh, validate_crcs=True).get_summary()
-        except Exception:  # noqa: BLE001 - mcap on upload bytes; a plan without a summary is read and named on conversion
+        except Exception:  # noqa: BLE001 - mcap on upload bytes; a file without a summary is read message by message
             s = None
         st = s.statistics if s else None
         secs = (st.message_end_time - st.message_start_time) / 1e9 if st and st.message_count else None
         topics = sorted({c.topic for c in s.channels.values()}) if s else []
-        items.append({"kind": "mcap", "name": Path(f).relative_to(root).with_suffix("").as_posix(), "file": Path(f),
-                      "seconds": secs, "topics": topics})
+        item = {"kind": "mcap", "name": Path(f).relative_to(root).with_suffix("").as_posix(), "file": Path(f),
+                "seconds": secs, "topics": topics}
+        if s is None:
+            # no summary (a recorder killed before its footer): every complete message before the cut is read, so
+            # the file is priced and labelled for what it holds, and cut_at says where it ends
+            item.update(mcap_cut_span(Path(f)))
+        items.append(item)
     return items
+
+
+def mcap_cut_span(path: Path) -> dict:
+    """{"seconds", "topics", "cut_at"} of an MCAP file with no summary, from its complete messages read in file order
+    (_mcap_stream): the span of their log times, their channels' topics, and how far into the recording the last
+    complete message lies. seconds is None when no complete message is left before the cut."""
+    first = last = None
+    topics = set()
+    for _, ch, msg in _mcap_stream(path):
+        t = msg.log_time
+        first, last = (t, t) if first is None else (min(first, t), max(last, t))
+        topics.add(ch.topic)
+    if first is None:
+        return {"seconds": None, "topics": [], "cut_at": None}
+    span = (last - first) / 1e9
+    return {"seconds": span, "topics": sorted(topics), "cut_at": span if sensor_cut(path) else None}
 
 
 # ---------------------------------------------------------------- HDF5
@@ -10738,6 +10759,21 @@ def mcap_has_camera(path: Path) -> bool:
     return any(CAMERA_SCHEMA.search(s) for _, s in mcap_channels(path))
 
 
+def mcap_card_topics(path: Path) -> dict:
+    """{"cams", "joints", "grippers"}: the topics of an MCAP file an upload card names before payment, from its
+    channels (mcap_channels, scanned when it has no summary). Joints are sensor_msgs/JointState channels and any
+    channel named joint_states; one named for a gripper (GRIPPER_WORDS) is a gripper."""
+    cams, joints, grippers, schema_of = [], [], [], {}
+    for topic, schema in mcap_channels(path):
+        schema_of[topic] = schema
+        if CAMERA_SCHEMA.search(schema):
+            cams.append(topic)
+        elif ROS_JOINT_STATE.search(schema) or re.search(r"joint_?states?", topic, re.I):
+            (grippers if _names_word(topic, GRIPPER_WORDS) else joints).append(topic)
+    # topics and schemaOf as read.js mcapSummary gives them, so the page reads a cut file as it reads a whole one
+    return {"cams": cams, "joints": joints, "grippers": grippers, "topics": sorted(schema_of), "schemaOf": schema_of}
+
+
 # ---------------------------------------------------------------- recorded joint state, from any MCAP
 
 # A channel is an arm's joints when its messages carry a joint vector under one of these names (sensor_msgs/JointState's
@@ -10975,6 +11011,28 @@ def join_joint_pieces(held: dict, more: dict) -> dict | None:
     return joined
 
 
+ROS_JOINT_STATE = re.compile(r"(^|/)sensor_msgs/(msg/)?JointState$")
+GRIPPER_WORDS = ("gripper", "finger", "fingers", "jaw", "claw", "hand", "ee")
+# a JointState position of a prismatic joint is in metres (REP 103): a joint named for a rail, a lift, a slider or a
+# linear axis
+PRISMATIC_WORDS = ("rail", "slider", "slide", "lift", "linear", "prismatic", "elevator", "telescopic")
+
+
+def ros_joint_units(schema, fields, names, units: list) -> list:
+    """The units of a sensor_msgs/JointState row by ROS convention (REP 103): its positions are radians for revolute
+    joints. The message has no units field, so without this every ROS recording reads as undeclared. A value named
+    for a gripper (its opening is in radians, metres or a raw count, by robot) stays unknown, as does one named for a
+    prismatic joint (PRISMATIC_WORDS), whose position REP 103 gives in metres, and any unit the channel or message
+    declares wins over the convention."""
+    name = getattr(schema, "name", "") or ""
+    if not ROS_JOINT_STATE.search(name) or not fields or fields[0][0] != "position":
+        return units
+    width = fields[0][1]
+    named = lambda i, words: bool(names) and i < len(names) and _names_word(names[i], words)
+    return [u if u is not None or i >= width or named(i, GRIPPER_WORDS) or named(i, PRISMATIC_WORDS) else "rad"
+            for i, u in enumerate(units)]
+
+
 def mcap_joint_streams(paths: list[Path], q: np.ndarray | None = None, unread: list | None = None,
                        *, capture_clock: bool = False, notes: list | None = None) -> dict:
     """{key: {"t": seconds on the recording's clock, "pos": rows, "names": the value names its messages give, or None,
@@ -11057,6 +11115,7 @@ def mcap_joint_streams(paths: list[Path], q: np.ndarray | None = None, unread: l
                     values = {claim[index] for claim in claims if claim[index] is not None}
                     units.append(next(iter(values)) if len(values) == 1 else
                                  "conflicting units" if values else None)
+                units = ros_joint_units(schema, fields, names, units)
                 if names is not None:
                     units = [units[names.index(name)] for name in c["groups"][i][0]]
                 r["units"] = units if "units" not in r or r["units"] == units else ["conflicting units"] * len(row)
