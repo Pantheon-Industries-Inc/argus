@@ -1,0 +1,62 @@
+"""A LeRobot v2 task table opens an evidence inspection only for an episode that points to a row naming no task.
+
+Every episode of fractal, DROID and bridge was inspected, and so labelled alone, because the reader kept
+meta/tasks.jsonl whole and never marked a row of it represented; those tables also carry one empty task row each."""
+import json
+
+import numpy as np
+
+from prepare import formats as f
+from test_formats import _lerobot
+
+
+def _prepared(tmp_path, tasks, own):
+    root = tmp_path / 'source'
+    _lerobot(root, {e: {'task_index': np.full(30, t)} for e, t in own.items()})
+    path = root / 'meta/info.json'
+    info = json.loads(path.read_text())
+    info['features'].pop('observation.state')
+    path.write_text(json.dumps(info))
+    (root / 'meta/tasks.jsonl').write_text(''.join(json.dumps(t) + '\n' for t in tasks))
+    out = tmp_path / 'prepared'
+    report = f.convert(root, 'teleop_arms', out, 'rgb', 900)
+    return {e['episode_id']: json.loads((out / e['episode_id'] / 'context.json').read_text()) for e in report['episodes']}
+
+
+def test_a_task_table_opens_an_inspection_only_for_an_episode_whose_own_row_names_no_task(tmp_path):
+    from label.source_eligibility import needs_extra_evidence
+    tasks = [{'task_index': 0, 'task': 'pick the apple'}, {'task_index': 1, 'task': ''},
+             {'task_index': 2, 'task': 'close the drawer'}]
+    ctx = _prepared(tmp_path, tasks, {0: 0, 1: 1, 2: 2})
+    by_task = {c['episode_index']: c for c in ctx.values()}
+    assert len(by_task) == 3
+    # the table is kept whole for every episode, with the empty row in it
+    for c in by_task.values():
+        table = next(v for k, v in c['recorded_metadata'].items() if k.endswith('tasks.jsonl'))
+        assert table[1] == {'task_index': 1, 'task': ''}
+    assert not needs_extra_evidence(by_task[0])
+    assert not needs_extra_evidence(by_task[2])
+    assert needs_extra_evidence(by_task[1])
+
+
+def test_a_clean_task_table_opens_no_inspection(tmp_path):
+    from label.source_eligibility import needs_extra_evidence
+    tasks = [{'task_index': i, 'task': t} for i, t in enumerate(['pick', 'place', 'stack'])]
+    ctx = _prepared(tmp_path, tasks, {0: 2})
+    assert [needs_extra_evidence(c) for c in ctx.values()] == [False]
+
+
+def test_a_dry_run_record_says_which_episodes_join_a_grouped_request(tmp_path):
+    """The data site counts a job's requests from the dry run before it spends (its quote check): an episode whose own
+    task row is empty is labelled alone, the others can join a group."""
+    from label import harness
+    tasks = [{'task_index': 0, 'task': 'pick the apple'}, {'task_index': 1, 'task': ''}]
+    ctx = _prepared(tmp_path, tasks, {0: 0, 1: 1})
+    out = tmp_path / 'prepared'
+    alone = {}
+    for name, c in ctx.items():
+        saved = harness.label_episode(out / name, tmp_path / f'{name}.json', api_key='dry-run', timeout=60, dry_run=True,
+                                      model='openai/gpt-6.1-sol', reasoning='high', max_tokens=2000)
+        alone[c['episode_index']] = saved['group_alone']
+    assert alone[0] is None
+    assert alone[1] == 'its sensor evidence is inspected'
