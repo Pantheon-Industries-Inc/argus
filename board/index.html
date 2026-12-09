@@ -3608,7 +3608,9 @@ function dictionaryRows(data, endpoint) {
       if ((field.names || []).length) line(details, field.names.join('  '));
       if (field.rate_hz != null) line(details, `${field.rate_hz} Hz`);
       if ((field.episodes || []).length) line(details, field.episodes.join('  '));
-      (field.bindings || []).forEach(b => line(details, [b.episode, b.file, b.key, b.context_path].filter(Boolean).join('  ')));
+      else if (field.episode_count != null) line(details, `${field.episode_count.toLocaleString()} episodes`);
+      (field.bindings || []).forEach(b => line(details, [b.episode, b.file, b.key, b.context_path,
+        b.episode_count != null ? `${b.episode_count.toLocaleString()} episodes` : ''].filter(Boolean).join('  ')));
       row.append(details);
     }
     if (entry.layout) line(row, entry.layout.map(g => `${g.name}  ${g.start}  ${g.count}`).join('  '));

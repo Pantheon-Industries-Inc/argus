@@ -9,7 +9,7 @@ import time
 from pathlib import Path, PureWindowsPath
 
 from label.atomic import write_atomic
-from label.dictionary import effective
+from label.dictionary import covers, effective, episode_bindings, members
 
 
 class RevisionConflict(ValueError):
@@ -55,7 +55,7 @@ def _source(value):
     if isinstance(value, list):
         return [_source(v) for v in value]
     if isinstance(value, dict):
-        return {k: _source(v) for k, v in value.items() if k in ('file', 'key', 'episode', 'context_path')}
+        return {k: _source(v) for k, v in value.items() if k in ('file', 'key', 'episode', 'context_path', 'episode_count')}
     return value
 
 
@@ -87,6 +87,31 @@ def context_dictionary(overlay: dict) -> dict:
     return result
 
 
+def _scoped(inventory: dict, episode_id: str | None) -> list:
+    """The fields one episode holds, each with only that episode's bindings, or for the whole job each field with
+    its bindings written once and how many episodes it and each binding cover (a job of 90k episodes cannot list
+    them)."""
+    everyone = inventory.get('episodes') or []
+    if episode_id is not None:
+        present = set(everyone)
+        return [{**f, 'episodes': [episode_id], 'bindings': episode_bindings(f, episode_id, present)}
+                for f in inventory['fields'] if covers(f, episode_id, present)]
+    out = []
+    for f in inventory['fields']:
+        count = len(members(f, everyone))
+        field = {k: v for k, v in f.items() if k not in ('episodes', 'episodes_except', 'bindings')}
+        field['episode_count'] = count
+        bindings = {}
+        for b in f.get('bindings', []):
+            template = {k: v for k, v in b.items() if k not in ('episode', 'episodes', 'episodes_except')}
+            n = (1 if 'episode' in b else len(b['episodes']) if 'episodes' in b
+                 else count - len(b['episodes_except']) if 'episodes_except' in b else count)
+            bindings.setdefault(json.dumps(template, sort_keys=True), [template, 0])[1] += n
+        field['bindings'] = [{**template, 'episode_count': n} for template, n in bindings.values()]
+        out.append(field)
+    return out
+
+
 def public_dictionary(job: Path, episode_id: str | None = None) -> dict:
     """Original descriptors and machine entries beside the current human interpretation."""
     job = Path(job)
@@ -94,8 +119,8 @@ def public_dictionary(job: Path, episode_id: str | None = None) -> dict:
     resolved = effective(record, overrides)
     fields = [{k: _source(f[k]) if k in ('source', 'bindings', 'limitations') else copy.deepcopy(f[k])
                for k in ('id', 'name', 'kind', 'shape', 'dtype', 'names', 'rate_hz', 'source', 'episodes',
-                         'bindings', 'summary', 'limitations', 'unit', 'units', 'response_direction', 'calibration', 'coordinate_frame', 'sensor_type', 'description') if k in f}
-              for f in record['inventory']['fields'] if episode_id is None or episode_id in (f.get('episodes') or [])]
+                         'episode_count', 'bindings', 'summary', 'limitations', 'unit', 'units', 'response_direction', 'calibration', 'coordinate_frame', 'sensor_type', 'description') if k in f}
+              for f in _scoped(record['inventory'], episode_id)]
     ids = {f['id'] for f in fields}
     history = _history([row for row in overrides['history']
                         if isinstance(row, dict) and row.get('field_id') in ids])
@@ -121,11 +146,12 @@ def for_episode(episode: Path, owner: str | None = None, *, private_bindings: bo
             try:
                 result = public_dictionary(parent, owner or episode.name)
                 if private_bindings:
-                    originals = {field['id']: field for field in _record(parent)['inventory']['fields']}
+                    inventory = _record(parent)['inventory']
+                    originals = {field['id']: field for field in inventory['fields']}
+                    present = set(inventory.get('episodes') or [])
                     for field in result['fields']:
                         if field.get('kind') == 'native':
-                            field['bindings'] = copy.deepcopy([binding for binding in originals[field['id']].get('bindings', [])
-                                                               if binding.get('episode') == result['episode_id']])
+                            field['bindings'] = episode_bindings(originals[field['id']], result['episode_id'], present)
                 return result
             except (ValueError, OSError):
                 return {'status': 'unreadable', 'fields': [], 'entries': {}, 'machine_entries': {},
