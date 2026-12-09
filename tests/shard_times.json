@@ -80,6 +80,7 @@
  "tests/test_empty_timeline_reply.py": 3.0,
  "tests/test_encrypted_video.py": 0.1,
  "tests/test_episode_index_ownership.py": 0.6,
+ "tests/test_episode_metadata_rows.py": 1.0,
  "tests/test_error_in_reply.py": 1.6,
  "tests/test_evidence_access.py": 10.8,
  "tests/test_evidence_coverage.py": 3.0,
