@@ -6,7 +6,11 @@ once as each episode opens and once with every fold open, waits for the page's o
 episode is fully drawn), then measures the page inside its frame:
 - text: every element that holds visible text, and every SVG text, has a computed font size of 12px or more;
 - chips: every small labelled box (a short line of text on its own fill or border, under 30px tall) is either the tag
-  (20px tall, 4px corners, 12px Geist Mono) or the status pill (22px tall, fully round, 12px Geist), and nothing else;
+  (20px tall, 4px corners, 12px Geist) or the status pill (22px tall, fully round, 12px Geist), and nothing else;
+- times: a time on the page (0.0s, 3.1s) is set in Geist with tabular figures, never in Geist Mono, which is kept for
+  code and ids;
+- cameras: at every width the second camera of the grid stands right under the main one (the grid's 2px gap), with
+  no caption or band between them;
 - words: the customer view never shows a label that names our internals ("Frame grids shown to the model",
   "Deterministic checks", "units not recorded", "every check run on this episode"), and the episode header never
   carries a check's state note;
@@ -14,9 +18,13 @@ episode is fully drawn), then measures the page inside its frame:
   none is left for Chrome to skip under content-visibility, measured in a frame short enough that some cards lie below
   its view. A card Chrome skips is an empty box wherever Chrome decides it is off screen: in a board embedded low on
   a job page, and in a full-page capture.
+- embedded: in a host page that sizes its frame to the height the board posts (as Data Review's job page does), the
+  board in a 992px frame has no scroll of its own, the frame is as tall as the board, and its video stays no taller
+  than the host's window.
 Without Chrome or ffmpeg the test is skipped."""
 from __future__ import annotations
 
+import html
 import json
 import platform
 import tempfile
@@ -30,6 +38,50 @@ from test_board_serve import _serve
 from test_layout_fits import FramedHandler, _devtools, chrome, oversized_board
 
 WIDTHS = (390, 1440)
+EMBED_W, EMBED_H = 992, 658
+
+# a host page that frames the board as Data Review's job page does and sizes the frame to the height the board posts
+HOST = """<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">
+<iframe id="f" src="{src}" style="display:block;border:0;width:{w}px;height:{h}px"></iframe>
+<pre id="layout-result"></pre>
+<script>
+const f = document.getElementById('f'), out = document.getElementById('layout-result');
+addEventListener('message', e => {{
+  if (e.source !== f.contentWindow || !e.data || e.data.type !== 'argus-board:height') return;
+  f.style.height = e.data.height + 'px';
+  f.contentWindow.postMessage({{type: 'argus-board:sized', vh: innerHeight / 100}}, '*');
+}});
+setInterval(() => {{
+  const p = f.contentDocument && f.contentDocument.getElementById('layout-check');
+  if (p && p.dataset.state === 'done') {{ out.textContent = p.textContent; out.dataset.state = 'done'; }}
+}}, 200);
+</script></body></html>"""
+
+EMBED = r"""
+(() => {
+  const f = document.getElementById('f'), doc = f.contentDocument, se = doc.scrollingElement;
+  const vid = doc.getElementById('video');
+  return JSON.stringify({frame: f.clientHeight, body: Math.ceil(doc.body.getBoundingClientRect().height),
+    scroll: se.scrollHeight - se.clientHeight, video: vid ? Math.round(vid.getBoundingClientRect().height) : null,
+    window: innerHeight});
+})()
+"""
+
+
+class DesignHandler(FramedHandler):
+    """FramedHandler, and /embed-host?src=PATH&w=W&h=H: the page at PATH framed in HOST, W x H px to start."""
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/embed-host":
+            return super().do_GET()
+        q = dict(urllib.parse.parse_qsl(parsed.query))
+        body = HOST.format(src=html.escape(q["src"]), w=int(q["w"]), h=int(q["h"])).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 HEIGHT = 900
 CARD_HEIGHT = 240
 
@@ -76,6 +128,16 @@ MEASURE = r"""
     if (!chips.has(sig)) chips.set(sig, []);
     chips.get(sig).push(`${path(el)} ${JSON.stringify(text.slice(0, 24))}`);
   }
+  // a time on its own (0.0s, 12.5s) in monospace
+  const monoTimes = [...doc.querySelectorAll('body *')].filter(el => ownText(el) && shown(el)
+    && /^\d+(\.\d+)?s$/.test(el.textContent.trim()) && /mono/i.test(win.getComputedStyle(el).fontFamily.split(',')[0]))
+    .map(el => `${path(el)} ${JSON.stringify(el.textContent.trim())}`);
+  // the space between the main camera's video and the next camera's in the grid
+  const grid = doc.querySelector('.cam-row.cam-grid');
+  const vids = grid ? [...grid.querySelectorAll(':scope > .cam-cell')].filter(shown).map(c => c.querySelector('video'))
+    .filter(Boolean) : [];
+  const camGap = vids.length > 1 ? Math.round(vids[1].getBoundingClientRect().top - vids[0].getBoundingClientRect().bottom)
+    : null;
   const words = ['Frame grids shown to the model', 'Deterministic checks', 'units not recorded',
                  'every check run on this episode'];
   const body = doc.body.innerText;
@@ -88,18 +150,21 @@ MEASURE = r"""
         || !c.checkVisibility({contentVisibilityAuto: true})).map(c => c.dataset.file) : [];
   // a card wholly outside the frame's view, where a card Chrome may skip would be skipped
   const below = cards.filter(c => c.getBoundingClientRect().top > win.innerHeight).length;
-  return JSON.stringify({small, chips: [...chips.entries()], internal, cards: cards.length, unpainted, below});
+  return JSON.stringify({small, chips: [...chips.entries()], internal, cards: cards.length, unpainted, below, monoTimes,
+    camGap});
 })()
 """
 
-TAG = "20px tall, 4px corners, 12px mono 500"
+TAG = "20px tall, 4px corners, 12px sans 500"
 STATUS = "22px tall, round corners, 12px sans 500"
 
 
-def measure(browser: str, base: str, page: str, width: int, height: int = HEIGHT, timeout: float = 90.0) -> dict:
-    """MEASURE of PAGE in a frame WIDTH x HEIGHT px, once the page's own layout check (?check=layout) has finished."""
+def measure(browser: str, base: str, page: str, width: int, height: int = HEIGHT, timeout: float = 90.0,
+            host: str = "layout-frame", script: str = MEASURE) -> dict:
+    """SCRIPT (MEASURE) of PAGE in a frame WIDTH x HEIGHT px on the HOST page, once the page's own layout check
+    (?check=layout) has finished."""
     src = page + ("&" if "?" in page else "?") + "check=layout"
-    frame = f"{base}/layout-frame?" + urllib.parse.urlencode({"src": src, "w": width, "h": height})
+    frame = f"{base}/{host}?" + urllib.parse.urlencode({"src": src, "w": width, "h": height})
     with tempfile.TemporaryDirectory() as profile:
         send, close = _devtools(browser, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
@@ -116,11 +181,27 @@ def measure(browser: str, base: str, page: str, width: int, height: int = HEIGHT
                            deadline=deadline).get("result", {}).get("value"):
                 assert time.monotonic() < deadline, f"the page at {width}px of {page} never finished drawing"
                 time.sleep(0.2)
-            got = send("Runtime.evaluate", {"expression": MEASURE, "returnByValue": True}, session, deadline=deadline)
+            if host == "embed-host":
+                time.sleep(2)           # the frame takes the board's last posted height
+            got = send("Runtime.evaluate", {"expression": script, "returnByValue": True}, session, deadline=deadline)
             assert "exceptionDetails" not in got, got
             return json.loads(got["result"]["value"])
         finally:
             close()
+
+
+def two_cameras(board, clip_dir, file: str) -> None:
+    """Give the episode FILE of BOARD a wrist camera beside its top camera, with its own clip in CLIP_DIR, so the page
+    draws the two in one grid."""
+    qa = board / "qa" / file
+    rec = json.loads(qa.read_text())
+    assert rec.get("camera_views") == ["exo"], rec.get("camera_views")
+    rec["camera_views"], rec["camera_labels"] = ["exo", "left"], ["top", "left wrist"]
+    qa.write_text(json.dumps(rec))
+    stem = file.rsplit(".", 1)[0]
+    clip = clips.clip_path(clip_dir, stem, "left")
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    clip.write_bytes(clips.clip_path(clip_dir, stem, "exo").read_bytes())
 
 
 @pytest.fixture(scope="module")
@@ -130,8 +211,9 @@ def measured(tmp_path_factory):
         pytest.skip(f"no Google Chrome, Chromium or ffmpeg on this {platform.system()} machine")
     tmp = tmp_path_factory.mktemp("design")
     board, files = oversized_board(tmp, tmp / "clips")
+    two_cameras(board, tmp / "clips", files[0])
     mp = pytest.MonkeyPatch()
-    mp.setattr(serve, "Handler", FramedHandler)
+    mp.setattr(serve, "Handler", DesignHandler)
     httpd, url = _serve(mp, board, tmp / "clips")
     try:
         out = []
@@ -143,7 +225,10 @@ def measured(tmp_path_factory):
         # the cards, in a frame short enough that the rail runs past its bottom
         short = [(f"{w}px x {CARD_HEIGHT}px", measure(chrome(), url, f"/?ep={urllib.parse.quote(files[0])}", w,
                                                        CARD_HEIGHT)) for w in WIDTHS]
-        yield out, short
+        # the board embedded in a host page that sizes its frame
+        embedded = [(f, measure(chrome(), url, f"/?embed=1&ep={urllib.parse.quote(f)}", EMBED_W, EMBED_H,
+                                host="embed-host", script=EMBED)) for f in files]
+        yield out, short, embedded
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -174,4 +259,32 @@ def test_every_episode_card_is_painted(measured):
     # the check can fail: every frame holds cards, and some of them lie below its view
     assert all(m["cards"] and m["below"] for _, m in measured), [(w, m["cards"], m["below"]) for w, m in measured]
     bad = [f"{where}: {', '.join(m['unpainted'])}" for where, m in measured if m["unpainted"]]
+    assert not bad, "\n".join(bad)
+
+
+def test_times_are_not_monospace(measured):
+    measured = measured[0]
+    bad = [f"{where}: {t}" for where, m in measured for t in m["monoTimes"]]
+    assert not bad, "\n".join(bad)
+
+
+def test_second_camera_stands_right_under_the_main_one(measured):
+    measured = measured[0]
+    gaps = [(where, m["camGap"]) for where, m in measured if m["camGap"] is not None]
+    # the check can fail: the board has an episode with a second camera in the grid
+    assert gaps, "no episode of the board shows two cameras in the grid"
+    bad = [f"{where}: {g}px between the cameras" for where, g in gaps if not 0 <= g <= 2]
+    assert not bad, "\n".join(bad)
+
+
+def test_embedded_board_has_no_scroll_of_its_own(measured):
+    measured = measured[2]
+    bad = []
+    for where, m in measured:
+        if m["frame"] <= EMBED_H or abs(m["frame"] - m["body"]) > 1:
+            bad.append(f"{where}: the host never sized the frame to the board ({m})")
+        if m["scroll"] > 1:
+            bad.append(f"{where}: the board scrolls {m['scroll']}px inside its frame")
+        if m["video"] is not None and m["video"] > m["window"]:
+            bad.append(f"{where}: the video grew with the frame to {m['video']}px in a {m['window']}px window")
     assert not bad, "\n".join(bad)

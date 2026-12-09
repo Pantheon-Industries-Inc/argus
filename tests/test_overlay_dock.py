@@ -364,10 +364,11 @@ def _missing(frames: list[dict]) -> list[str]:
         prev = t
         if t < settled:
             continue
-        seen = " ".join(b["text"] for b in f["boxes"] if not b["ghost"] and b["op"] >= 0.5 and b["text"])
+        # in sentence case: a tag shows its first letter in capitals ("Did"), so the words are matched in any case
+        seen = " ".join(b["text"] for b in f["boxes"] if not b["ghost"] and b["op"] >= 0.5 and b["text"]).lower()
         for t0, t1, fields in FIELDS:
             if t0 <= t <= t1:
-                bad += [f"t={t:.2f} {field!r} is not on screen" for field in fields if field not in seen]
+                bad += [f"t={t:.2f} {field!r} is not on screen" for field in fields if field.lower() not in seen]
     return bad
 
 

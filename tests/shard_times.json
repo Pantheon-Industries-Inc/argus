@@ -13,6 +13,7 @@
  "tests/test_board_additions.py": 0.4,
  "tests/test_board_backend_safety.py": 2.6,
  "tests/test_board_cache_lifecycle_v6.py": 16.0,
+ "tests/test_board_design.py": 60.0,
  "tests/test_board_download_integrity.py": 9.9,
  "tests/test_board_layout_shift.py": 30.0,
  "tests/test_board_publication_cache.py": 5.0,
