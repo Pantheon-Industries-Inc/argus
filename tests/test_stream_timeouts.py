@@ -1,9 +1,12 @@
-"""No client-side timeout ends a reply the provider is still sending (label/harness.py SILENT_CONNECTION_LIMIT_S).
+"""No client-side timeout ends a reply the provider is still sending, and a dead connection is closed within minutes
+(label/harness.py OPENROUTER_SILENT_LIMIT_S).
 
-A fake provider on localhost answers the way a long reasoning reply comes back: headers at once, keepalive bytes while
-the model reasons, then a long stretch with no bytes at all, then the reply. Every duration is written in real seconds
-and multiplied by SCALE, so a 9 minute reply takes about 2 seconds here."""
+A fake provider on localhost answers the way OpenRouter answers a request that is not streamed: headers at once, then a
+whitespace byte about every 3s while the model works (measured 2026-12-09 on GPT-6.2 Sol at high reasoning), then the
+reply. Every duration is written in real seconds and multiplied by SCALE, so a 20 minute reply takes about 5 seconds
+here."""
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -13,8 +16,8 @@ from label import harness
 from label.errors import DispatchError
 
 SCALE = 0.004                 # test seconds per real second
-KEEPALIVE_EVERY_S = 15        # a keepalive byte this often while the model reasons
-REASONING_S = 300             # how long keepalives come before the silent stretch
+KEEPALIVE_EVERY_S = 3         # a keepalive byte this often while the model works, as OpenRouter sends them
+REASONING_S = 300             # how long keepalives come before the reply, or before the connection dies
 REPLY = {'id': 'gen-fake', 'model': 'openai/gpt-6.1-sol', 'provider': 'OpenAI',
          'choices': [{'finish_reason': 'stop', 'message': {'content': '{"timeline": []}'}}],
          'usage': {'cost': 0.5, 'prompt_tokens': 10, 'completion_tokens': 5}}
@@ -26,6 +29,7 @@ class _Provider:
 
     def __init__(self, silent_s):
         self.silent_s = silent_s
+        self.finals = 0
         self.stop = threading.Event()
         provider = self
 
@@ -43,6 +47,7 @@ class _Provider:
                 if selection is not None:
                     self.wfile.write(json.dumps(selection).encode())
                     return
+                provider.finals += 1
                 sent = 0.0
                 while sent < REASONING_S * SCALE and not provider.stop.is_set():
                     self.wfile.write(b'\n')            # whitespace before a JSON body, as a keepalive
@@ -79,35 +84,56 @@ def provider(monkeypatch):
         p.close()
 
 
-@pytest.mark.parametrize('timeout_s, silent_s', [
-    (120, 240),     # the evidence selection request (120s per wait before), a 9 minute reply silent for 4 minutes
-    (600, 720),     # the final request at the old default 600s, silent for 12 minutes after 5 of keepalives
-], ids=['selection-9min-4min-gap', 'final-17min-12min-gap'])
-def test_a_live_reply_is_never_cut_off(provider, monkeypatch, timeout_s, silent_s):
-    # the bound scales with every other duration; raising=False so the test runs, and fails, on a harness without it
-    monkeypatch.setattr(harness, 'SILENT_CONNECTION_LIMIT_S', 6060 * SCALE, raising=False)
-    provider(silent_s)
-    resp = harness.call_model_once([{'type': 'text', 'text': 'label this'}], 'openai/gpt-6.1-sol', 'high',
-                                   'sk-or-fake', 1000, timeout_s * SCALE)
+def _short_limit(monkeypatch):
+    # the measured floor, scaled with every other duration; raising=False so the test runs, and fails, on a harness
+    # without it
+    monkeypatch.setattr(harness, 'OPENROUTER_SILENT_LIMIT_S', 185 * SCALE, raising=False)
+
+
+@pytest.mark.parametrize('reasoning_s', [300, 1200], ids=['5min-reply', '20min-reply'])
+def test_a_live_reply_is_never_cut_off(provider, monkeypatch, reasoning_s):
+    """A reply that keeps sending a byte every 3s is never cut, however long it takes in total."""
+    _short_limit(monkeypatch)
+    monkeypatch.setattr(sys.modules[__name__], 'REASONING_S', reasoning_s)
+    provider(0)
+    resp = harness.call_model_once([{'type': 'text', 'text': 'label this'}], 'openai/gpt-6.2-sol', 'high',
+                                   'sk-or-fake', 1000, 0)
     assert resp['choices'][0]['message']['content'] == '{"timeline": []}'
 
 
+def test_a_default_openrouter_request_waits_minutes_not_hours_for_a_byte(monkeypatch):
+    """2026-12-09: a request whose connection went dead held its episode, with the socket timeout at 6060s. An
+    OpenRouter request's socket now waits at most a minute past Cloudflare's own 125s idle limit, about 60 times the
+    longest gap measured between bytes of a live reply; a request sent straight to OpenAI keeps the long wait."""
+    waits = {}
+
+    def urlopen(req, timeout=None):
+        waits[req.full_url] = timeout
+        raise TimeoutError('timed out')
+    monkeypatch.setattr(harness.urllib.request, 'urlopen', urlopen)
+    for key in ('sk-or-fake', 'sk-fake'):
+        with pytest.raises(DispatchError):
+            harness.call_model_once([{'type': 'text', 'text': 'label this'}], 'openai/gpt-6.2-sol', 'high', key, 1000, 0)
+    assert 30 * 3.1 <= waits[harness.OPENROUTER_URL] <= 185
+    assert waits[harness.OPENAI_URL] >= 6000
+
+
 def test_a_silent_connection_is_closed_as_ours(provider, monkeypatch):
-    # shortened so the test is quick: the fake provider stops sending anything after its keepalives
-    monkeypatch.setattr(harness, 'SILENT_CONNECTION_LIMIT_S', 300 * SCALE)
+    # the fake provider stops sending anything after its keepalives
+    _short_limit(monkeypatch)
     provider(None)
     with pytest.raises(DispatchError) as caught:
-        harness.call_model_once([{'type': 'text', 'text': 'label this'}], 'openai/gpt-6.1-sol', 'high',
-                                'sk-or-fake', 1000, 1 * SCALE)
+        harness.call_model_once([{'type': 'text', 'text': 'label this'}], 'openai/gpt-6.2-sol', 'high',
+                                'sk-or-fake', 1000, 0)
     error = caught.value
     assert error.client_timeout and error.stage == 'unknown' and not error.verified_unpaid
-    assert 'our client closed the connection' in str(error)
+    assert 'our client closed the connection after 0.74s' in str(error)
 
 
 def test_our_timeout_is_recorded_apart_from_a_provider_failure(provider, monkeypatch, resends_used_up,
                                                                inspect_every_field, tmp_path):
     from tests.test_label import _packed_episode
-    monkeypatch.setattr(harness, 'SILENT_CONNECTION_LIMIT_S', 300 * SCALE)
+    _short_limit(monkeypatch)
     provider(None)
     ep, _ = _packed_episode(tmp_path)
     out = tmp_path / 'out'
@@ -122,6 +148,28 @@ def test_our_timeout_is_recorded_apart_from_a_provider_failure(provider, monkeyp
     from board.to_board import label_failed
     assert label_failed(record)['no_reply_kind'] == 'client_timeout'
 
+
+
+def test_a_dead_connection_is_sent_again_once_and_both_holds_stay_against_the_cap(provider, monkeypatch, tmp_path):
+    """A request whose connection goes dead is closed, sent again once, and then left for --retry-received: never a
+    third time. OpenRouter may have billed the cut-off attempt, so its hold stays in the billing history and against
+    the spend cap; the customer pays for labelled episodes only, so nothing reaches them twice."""
+    from tests.test_label import _packed_episode
+    _short_limit(monkeypatch)
+    monkeypatch.setattr(harness, 'AUTO_RESEND_DELAYS_S', (0.0, 0.0))
+    monkeypatch.setattr(harness, 'openrouter_generation', lambda *a, **k: None)   # the cut-off charge stays unknown
+    made = provider(None)
+    ep, _ = _packed_episode(tmp_path)
+    out = tmp_path / 'out'
+    assert harness.run_batch([ep], out, keys=['sk-or-fake'], concurrency=1, force=False, model='openai/gpt-6-astra',
+                             reasoning='medium', max_tokens=2000, timeout=0, cell_w=128, max_spend=20) == 1
+    assert made.finals == 2
+    record = json.loads((out / f'noreply_{ep.name}.json').read_text())
+    assert harness.client_timeout(record) and harness.dispatched_attempts(record) == 2
+    held = record['final_cost_history']
+    assert len(held) == 1 and held[0]['final_reserved_usd'] > 0
+    assert harness.auto_resend(record) is None
+    assert harness.resend_limit('our client closed a dead connection: timed out') == 1
 
 @pytest.mark.parametrize('no_reply, ours', [
     ('DispatchError: model call failed after 1 HTTP attempts: TimeoutError: The read operation timed out', True),

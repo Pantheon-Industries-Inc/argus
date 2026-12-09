@@ -117,7 +117,7 @@ uv run python -m board serve --board data/review/mine --clips data/review/mine/c
 | [`--dataset`](review/__main__.py) | The name of `--data` | The name shown on the board and told to the model |
 | [`--dataset-note`](label/policy.py) | The source's own collection note, if any | A description of the recordings given to the model as context |
 | [`--max-tokens`](review/__main__.py) | 64,000 | The output limit of each labelling request; a smaller limit reserves less against the cap |
-| [`--timeout`](review/__main__.py) | 6060s | Idle limit for a labelling request's connection, at least 6060s (Cloudflare's 6000s idle limit plus a minute) |
+| [`--timeout`](review/__main__.py) | 185s | Idle limit for a labelling request's connection, after which it is sent again once. OpenRouter sends a byte about every 3s while a reply is made, so 185s (Cloudflare's 125s idle limit plus a minute) is never reached by a live reply; a request sent straight to OpenAI waits 6060s |
 | [`--concurrency`](review/__main__.py) | All of them | The most labelling requests in flight at once. Argus sends every request at once ([`label/inflight.py`](label/inflight.py)), except that the first episode of each prompt variant goes alone, so the others find the shared instructions in the provider's prompt cache ([`cache_warmup`](label/harness.py)). A request holds its encoded frames until the reply arrives, at most about 70MB, so set a number only on a machine short of memory. |
 | [`--jobs`](review/__main__.py) | 2 | Decode processes per preparation step |
 | [`--grouping`](review/__main__.py) | Inferred from file names | JSON such as `{"cam_folder": "cameras"}` or `{"take_folder": "takes"}`, for folders whose file names cannot tell separate takes from cameras of one take |

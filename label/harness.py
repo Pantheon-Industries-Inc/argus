@@ -341,9 +341,11 @@ def _retry_after(headers, attempt: int) -> float:
 
 
 # A request the provider failed on its side (the reply never came or was cut off, or the provider reported an error
-# inside the reply), or one whose connection our own client closed as dead after SILENT_CONNECTION_LIMIT_S with no
-# bytes (client_timeout, recorded as no_reply_kind client_timeout and never as the provider's failure), is sent again
-# automatically, up to AUTO_RESENDS more times per unit, after AUTO_RESEND_DELAYS_S.
+# inside the reply) is sent again automatically, up to AUTO_RESENDS more times per unit, after AUTO_RESEND_DELAYS_S.
+# One whose connection our own client closed as dead after its silence limit with no bytes (client_timeout,
+# recorded as no_reply_kind client_timeout and never as the provider's failure) is sent again once
+# (CLIENT_TIMEOUT_RESENDS): OpenRouter bills the tokens a cut-off generation wrote, and that charge is settled at what
+# OpenRouter billed (resolve_unanswered_charges) and held against the cap before the second send.
 # Each attempt that may have been billed keeps its charge in the unit's billing history and against the cap, as an
 # explicit --retry-received does; past the bound only --retry-received sends it again. A reply cut at the output limit
 # and a complete annotation are never resent automatically. A reply whose only gap is a face issue without its times
@@ -355,6 +357,7 @@ def _retry_after(headers, attempt: int) -> float:
 # spend cap; the customer pays for labelled episodes only.
 AUTO_RESENDS = 2
 MODEL_REPLY_RESENDS = 1
+CLIENT_TIMEOUT_RESENDS = 1
 AUTO_RESEND_DELAYS_S = (30.0, 120.0)
 
 
@@ -365,7 +368,7 @@ _CLIENT_TIMEOUT_TEXT = re.compile(r'\b(TimeoutError|ReadTimeout|socket\.timeout)
 
 def client_timeout(record: dict) -> str | None:
     """Why a unit's last attempt ended on our side, or None: our client closed a connection that carried no bytes
-    for longer than SILENT_CONNECTION_LIMIT_S (no_reply_kind client_timeout), or, in a record written before that was
+    for longer than its silence limit (silent_connection_limit, no_reply_kind client_timeout), or, in a record written before that was
     named, the socket timeout our client raised. The provider never failed such a request; it may still have
     finished and billed it."""
     if not isinstance(record, dict) or record.get('dry_run') or record.get('parse_ok') is True:
@@ -419,7 +422,7 @@ def auto_resend(record: dict) -> str | None:
     failure = provider_failure(record)
     ours = None if failure else client_timeout(record)
     why = f'provider failure: {failure}' if failure else f'our client closed a dead connection: {ours}' if ours else None
-    bound = AUTO_RESENDS
+    bound = min(AUTO_RESENDS, CLIENT_TIMEOUT_RESENDS) if ours else AUTO_RESENDS
     if why is None and isinstance(record, dict) and not record.get('dry_run') and record.get('response') is not None \
             and not reply_truncated(record):
         from label.completeness import FACE_GAP
@@ -434,6 +437,8 @@ def auto_resend(record: dict) -> str | None:
 
 def resend_limit(why: str) -> int:
     """How many automatic resends the reason auto_resend gave allows."""
+    if why.startswith('our client closed a dead connection'):
+        return min(AUTO_RESENDS, CLIENT_TIMEOUT_RESENDS)
     return min(AUTO_RESENDS, MODEL_REPLY_RESENDS) if why.startswith('the reply is not a usable annotation') \
         else AUTO_RESENDS
 
@@ -468,22 +473,28 @@ def reply_error(resp: dict) -> str | None:
     return str(error)[:300] if error else 'finish_reason error'
 
 
-# How long the connection may carry no bytes at all before our client calls it dead and closes it. It never ends a reply
-# the provider is still sending, however long the reply takes in total: it is the longest silence a live reply can
-# have, taken from the provider's published worst case. OpenRouter and api.openai.com both answer through Cloudflare
-# (every response carries server: cloudflare and a cf-ray), and Cloudflare ends a request whose origin sends nothing
-# for its Proxy Read Timeout, 125s by default and at most 6000s on any plan
-# (https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/).
-# OpenRouter says it sends keepalive comments on a stream but publishes no spacing, and nothing for a request that is
-# not streamed, so the bound is Cloudflare's maximum, plus a minute so that Cloudflare's own close reaches us first
-# and is recorded as the provider's. --timeout can raise it, never lower it.
+# How long a connection may carry no bytes at all before our client calls it dead and closes it. OpenRouter keeps a
+# reply's connection alive while the model works, even when the request is not streamed: it writes a whitespace byte
+# about every 3s until the JSON body is ready. Across 64 OpenRouter requests of GPT-6.2 Sol at high reasoning
+# (2026-12-09, final requests, inspection rounds and pricing reads, replies of up to 207s) the longest gap
+# between bytes was 3.2s. Cloudflare, which fronts OpenRouter, ends a request whose origin sends nothing for 125s
+# (its default Proxy Read Timeout) with a 524, so OPENROUTER_SILENT_LIMIT_S waits a minute past that: a stalled origin
+# then ends as Cloudflare's 524, recorded as the provider's, and only a connection that is itself dead reaches our
+# limit (2026-12-09: one inspection round's socket still held 1.5KB of unacknowledged request bytes after 16 minutes,
+# and the 6060s limit before this would have held the episode for 101 minutes). api.openai.com was not measured; a
+# request sent there straight keeps Cloudflare's maximum, 6000s plus a minute. --timeout can raise either, never
+# lower it.
+CLOUDFLARE_DEFAULT_PROXY_READ_S = 125
+OPENROUTER_SILENT_LIMIT_S = CLOUDFLARE_DEFAULT_PROXY_READ_S + 60
 CLOUDFLARE_MAX_PROXY_READ_S = 6000
 SILENT_CONNECTION_LIMIT_S = CLOUDFLARE_MAX_PROXY_READ_S + 60
 
 
-def silent_connection_limit(timeout) -> float:
-    """The socket timeout for a model request: the caller's timeout, never below SILENT_CONNECTION_LIMIT_S."""
-    return max(float(timeout or 0), float(SILENT_CONNECTION_LIMIT_S))
+def silent_connection_limit(timeout, url=None) -> float:
+    """The socket timeout for a model request: the caller's timeout, never below the host's floor
+    (OPENROUTER_SILENT_LIMIT_S for OpenRouter, SILENT_CONNECTION_LIMIT_S for any other host)."""
+    floor = OPENROUTER_SILENT_LIMIT_S if url == OPENROUTER_URL else SILENT_CONNECTION_LIMIT_S
+    return max(float(timeout or 0), float(floor))
 
 
 def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6, on_generation_id=None) -> dict:
@@ -518,7 +529,7 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
               f'{RATE_LIMIT_ATTEMPTS}', file=sys.stderr, flush=True)
         time.sleep(wait)
         return True
-    silence = silent_connection_limit(timeout)
+    silence = silent_connection_limit(timeout, url)
     clean = True          # no earlier attempt of this call may have been billed
     tries = 0
     while True:
@@ -2886,10 +2897,11 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, help="output folder with --episodes-root, one <episode>.json each")
     policy.add_arguments(ap)
     ap.add_argument("--max-tokens", type=int, default=64000, help="output tokens per episode (default 64000)")
-    ap.add_argument("--timeout", type=int, default=SILENT_CONNECTION_LIMIT_S,
-                    help="seconds a request's connection may carry no bytes before it is closed as dead; never below "
-                         f"{SILENT_CONNECTION_LIMIT_S} (the provider's longest possible silence), and a reply still "
-                         "arriving is never cut off")
+    ap.add_argument("--timeout", type=int, default=OPENROUTER_SILENT_LIMIT_S,
+                    help="seconds a request's connection may carry no bytes before it is closed as dead and sent "
+                         f"again once; never below {OPENROUTER_SILENT_LIMIT_S} for OpenRouter, which sends a byte "
+                         f"about every 3s while a reply is made, or {SILENT_CONNECTION_LIMIT_S} straight to OpenAI; a "
+                         "reply still arriving is never cut off")
     inflight.add_argument(ap, "episodes")
     ap.add_argument("--limit", type=int, default=0, help="label at most the first N episodes (0 = all)")
     ap.add_argument("--force", action="store_true", help="relabel episodes that already have a parsed output")
