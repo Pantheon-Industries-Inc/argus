@@ -269,6 +269,13 @@ Rules:
   demonstration that succeeded, and must not be confused with one that never got there. Only
   use it when the full predicate was actually seen to hold, not when the task merely came
   close.
+  Later work that builds on the goal does not undo it. When the instruction names a stage of
+  larger work the demonstrator carries on with (pick up the cube, then carry it to the tray
+  and release it there), the goal's end state ends because the work moves past it, not
+  because anything reverses it: the outcome is success, and completed_at_s is the frame the
+  goal was reached, since the result counts as held while the work builds on it. An undo
+  reverses or loses the result: a reset for the next attempt, a knock or a drop, or the object
+  put back where it came from.
 - goal_reached_at_s is the FIRST frame at which the full success_predicate held, whether or
   not it then lasted: for success it equals completed_at_s; for success_then_undone it is the
   moment the goal was achieved (completed_at_s stays null, because the predicate does not hold

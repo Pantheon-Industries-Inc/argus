@@ -120,6 +120,21 @@ def test_a_reset_for_the_next_attempt_still_undoes_the_recording_against_its_ins
     assert _outcome_score(_board(labels, _request())) == 7.0
 
 
+def test_the_prompt_says_later_work_built_on_the_goal_does_not_undo_it():
+    """On the so101_audio board, "Pick up the cube" read success then undone because the model called the release
+    into the parts tray an undo: the rule that the goal holds to the end reads a stage of larger work as lost when the
+    work moves past it. The completion rules say such a goal is reached, with completed_at_s at the goal frame, and
+    keep a reset for the next attempt, a knock, a drop and a put-back as undos, for the completion and for the tasks."""
+    for has_instruction in (True, False):
+        text = ' '.join(prompts.fixed_instructions('teleop_arms', has_instruction=has_instruction).split())
+        assert 'Later work that builds on the goal does not undo it.' in text
+        assert 'the outcome is success, and completed_at_s is the frame the goal was reached' in text
+        assert ('An undo reverses or loses the result: a reset for the next attempt, a knock or a drop, or the object '
+                'put back where it came from.') in text
+    text = ' '.join(prompts.fixed_instructions('teleop_arms', has_instruction=True).split())
+    assert 'a scene reset for the next attempt still makes completion success_then_undone.' in text
+
+
 # ---- finding 3: a recording with an instruction is judged against it ------------------------------------------------------
 
 def test_a_reply_that_judges_no_task_against_the_instruction_is_incomplete_and_never_passes_the_gate():
