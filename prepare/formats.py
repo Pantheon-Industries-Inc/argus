@@ -6417,8 +6417,8 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
 def lerobot_depth_flag(feature: dict) -> bool:
     """Whether a LeRobot video feature's info marks it a depth map. LeRobot's depth format writes the flag as
     is_depth_map (CarolinePascal/depth_dataset_video_20260628_201813), and earlier exports as video.is_depth_map, so a
-    depth video whose name does not say depth was read as a colour camera."""
-    info = feature.get("info") or {}
+    depth video whose name does not say depth was read as a colour camera. Older conversions keep it under video_info."""
+    info = {**(feature.get("video_info") or {}), **(feature.get("info") or {})}
     return bool(info.get("video.is_depth_map") or info.get("is_depth_map"))
 
 
@@ -7091,10 +7091,13 @@ def lerobot_metadata(ctx, root):
         for key in ('dtype', 'shape', 'names', FPS_KEY):
             if key in descriptor:
                 mark_json(represented, info_path, '/features/' + token + '/' + key)
-        details = descriptor.get('info') or {}
-        for key in LEROBOT_VIDEO_ENCODING:
-            if key in details:
-                mark_json(represented, info_path, '/features/' + token + '/info/' + json_token(key))
+        # LeRobot writes a video's encoder settings under 'info'; older conversions (lerobot/droid_100) under
+        # 'video_info'. Either is encoding, never evidence about the episode.
+        for where in ('info', 'video_info'):
+            details = descriptor.get(where) or {}
+            for key in LEROBOT_VIDEO_ENCODING:
+                if key in details:
+                    mark_json(represented, info_path, '/features/' + token + '/' + where + '/' + json_token(key))
     # LeRobot's own per-episode rows (meta/episodes.jsonl, episodes_stats.jsonl, v3's meta/episodes parquet) hold the
     # task text the instruction is read from, the row and video spans the reader cuts the episode by, and summary
     # statistics of declared columns that reach the prompt as rows; none of it is evidence beyond the prepared episode.
