@@ -1,0 +1,124 @@
+{
+    "codebase_version": "v3.0",
+    "robot_type": "so_follower",
+    "total_episodes": 1,
+    "total_frames": 300,
+    "total_tasks": 1,
+    "chunks_size": 1000,
+    "data_files_size_in_mb": 100,
+    "video_files_size_in_mb": 200,
+    "audio_files_size_in_mb": 100,
+    "fps": 30,
+    "splits": {
+        "train": "0:1"
+    },
+    "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+    "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+    "audio_path": "audio/{audio_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.m4a",
+    "features": {
+        "action": {
+            "dtype": "float32",
+            "names": [
+                "shoulder_pan.pos",
+                "shoulder_lift.pos",
+                "elbow_flex.pos",
+                "wrist_flex.pos",
+                "wrist_roll.pos",
+                "gripper.pos"
+            ],
+            "shape": [
+                6
+            ]
+        },
+        "observation.state": {
+            "dtype": "float32",
+            "names": [
+                "shoulder_pan.pos",
+                "shoulder_lift.pos",
+                "elbow_flex.pos",
+                "wrist_flex.pos",
+                "wrist_roll.pos",
+                "gripper.pos"
+            ],
+            "shape": [
+                6
+            ]
+        },
+        "observation.images.front": {
+            "dtype": "video",
+            "shape": [
+                48,
+                64,
+                3
+            ],
+            "names": [
+                "height",
+                "width",
+                "channels"
+            ],
+            "info": {
+                "video.height": 48,
+                "video.width": 64,
+                "video.codec": "h264",
+                "video.pix_fmt": "yuv420p",
+                "video.is_depth_map": false,
+                "video.fps": 30,
+                "video.channels": 3
+            }
+        },
+        "observation.audio.mic0": {
+            "dtype": "audio",
+            "names": [
+                "channels"
+            ],
+            "shape": [
+                1
+            ],
+            "info": {
+                "audio.channels": 1,
+                "audio.codec": "aac",
+                "audio.bit_rate": 69588,
+                "audio.sample_rate": 48000,
+                "audio.bit_depth": 32,
+                "audio.channel_layout": "mono",
+                "has_audio": true,
+                "start_time_s": 1.0
+            }
+        },
+        "timestamp": {
+            "dtype": "float32",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "frame_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "episode_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        },
+        "task_index": {
+            "dtype": "int64",
+            "shape": [
+                1
+            ],
+            "names": null
+        }
+    }
+}
