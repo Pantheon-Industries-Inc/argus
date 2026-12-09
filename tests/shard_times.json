@@ -146,6 +146,7 @@
  "tests/test_measured_bounds.py": 0.0,
  "tests/test_merged_reader_rules.py": 0.9,
  "tests/test_motion_direction_frame.py": 0.3,
+ "tests/test_named_joint_arms.py": 2.0,
  "tests/test_naming_colour_and_lookalikes.py": 0.3,
  "tests/test_no_false_stall.py": 27.7,
  "tests/test_no_upscale.py": 0.0,

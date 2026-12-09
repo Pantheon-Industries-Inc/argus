@@ -25,6 +25,9 @@ def declared_contract(producer, kind, names, units, roles=None, action=None, uni
         raise ValueError('Cannot stamp an unqualified physical state contract')
     contract = {'version': VERSION, 'producer': producer, 'kind': kind,
                 'names': names, 'units': units, 'value_roles': roles}
+    width = _arm_width(kind, names, roles)
+    if width is not None:
+        contract['arm_width'] = width
     if unit_conversion is not None:
         contract['unit_conversion'] = unit_conversion
     if action is not None:
@@ -157,6 +160,17 @@ def _generic(ctx):
                                     or fmt in ('hdf5', 'video files'))
 
 
+def _arm_width(kind, names, roles):
+    """The values per arm of a joint state whose arms are not JOINT_DIMS wide (prepare.formats.arm_groups), recorded in
+    the contract as arm_width for every reader of the prepared state (prepare.formats.state_arm_width); None for
+    JOINT_DIMS."""
+    from prepare.formats import JOINT_DIMS, arm_groups
+    if kind != 'joints':
+        return None
+    width = arm_groups(len(names), 'teleop_arms', names, value_roles=roles)[2]
+    return width if width != JOINT_DIMS else None
+
+
 def _declared_problem(proof, kind, dims):
     from prepare.formats import physical_state_layout
     if not isinstance(proof, dict) or proof.get('version') != VERSION:
@@ -169,6 +183,9 @@ def _declared_problem(proof, kind, dims):
         return REBUILD
     actual, _ = physical_state_layout(len(names), 'teleop_arms', names, metadata={'units': units},
                                       value_roles=roles, conversion=proof.get('unit_conversion'))
+    # the width every reader steps through the arms by must be the one the names give
+    if proof.get('arm_width') != _arm_width(kind, names, roles):
+        return REBUILD
     return None if actual == kind and kind != 'none' else REBUILD
 
 

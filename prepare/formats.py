@@ -1307,9 +1307,11 @@ def record_state_groups(ctx: dict, groups: list[tuple]) -> None:
     Each seven value group has its own identity. Conflicting claims never establish a wrist mapping, and
     repeated side labels identify separate groups without proving which one belongs to a mounted camera."""
     identities = []
-    for source, names, dims in groups:
-        for start in range(0, dims, JOINT_DIMS):
-            identities.append(recorded_state_identity(source, names[start:start + JOINT_DIMS] if names else None))
+    for source, names, dims, *width in groups:
+        # a group is read by JOINT_DIMS values per arm, or by the width of its arms (state_arm_width) when it gives one
+        width = width[0] if width and width[0] else JOINT_DIMS
+        for start in range(0, dims, width):
+            identities.append(recorded_state_identity(source, names[start:start + width] if names else None))
     ctx["state_identities"] = identities
     if len(identities) == 1:
         ctx.update(state_identity=identities[0], state_side=identities[0]["side"])
@@ -1339,9 +1341,10 @@ def record_state_groups(ctx: dict, groups: list[tuple]) -> None:
             f"({claims}). Each keeps its group number and values; no mounted camera is assigned to any group.")
 
 
-def record_state_identity(ctx: dict, source=None, names=None, dims: int = JOINT_DIMS) -> None:
-    """Record the ordered groups of one state vector through the same rule as split source streams."""
-    record_state_groups(ctx, [(source, names, dims)])
+def record_state_identity(ctx: dict, source=None, names=None, dims: int = JOINT_DIMS, width: int = JOINT_DIMS) -> None:
+    """Record the ordered groups of one state vector, width values per arm, through the same rule as split source
+    streams."""
+    record_state_groups(ctx, [(source, names, dims, width)])
 
 
 def is_mount_named(name: str) -> bool:
@@ -2324,10 +2327,10 @@ STATE_NOT_POSITION_WORDS = {"vel", "velocity", "velocities", "speed", "effort", 
 STATE_FRAME_WORDS = {"cartesian", "eef", "ee", "tcp", "pose", "effector", "flange", "tool", "rot", "rotation",
                      "orientation"}
 STATE_PART_POSE_NOTE = ("Kinematic checks unavailable: the recorded state's value names give a position for some values "
-                        "({}) but not a pose our checks read, and our checks read six joints and a gripper per arm or "
-                        "a 6D pose and an opening per gripper.")
+                        "({}) but not a pose our checks read, and our checks read named joints and then a gripper per "
+                        "arm or a 6D pose and an opening per gripper.")
 STATE_UNAXED_NOTE = ("Kinematic checks unavailable: the recorded state's value names give a position or a pose without the "
-                     "axes our checks read ({}), not six joints and a gripper per arm.")
+                     "axes our checks read ({}), not named joints and then a gripper per arm.")
 # x y z, then r and each axis (rx ry rz), is how UR controllers and UMI name a pose whose rotation is a rotation vector
 # (axis times angle in radians), and how other arms (Piper, Dobot) name Euler angles, so the names alone settle neither.
 # The dataset's own documentation settles it (documented_rotation_vectors).
@@ -2395,14 +2398,10 @@ def seven_value_layout(dims: int, rig: str, names: list[str] | None = None, *, v
     """
     if rig == "ego_head":
         return "none", None
-    per = "arm (six joints and a gripper)." if rig == "teleop_arms" else "gripper (a 6D pose and an opening)."
-    if dims not in (7, 14):
-        return "none", (f"Kinematic checks unavailable: the recorded state has {dims} values per frame, and our checks "
-                        "expect 7 per " + per)
-    unknown = ("Kinematic checks unavailable: the recorded values do not establish six named joints and a gripper "
-               "or ordered x y z roll pitch yaw and an opening. Original values remain signals.")
-    if not names or len(names) != dims:
-        return "none", unknown
+    per = "arm (named joints and then a gripper)." if rig == "teleop_arms" else "gripper (a 6D pose and an opening)."
+    if dims not in (7, 14) or not names or len(names) != dims:
+        return "none", unread_layout_note(dims, rig, names, value_roles)
+    unknown = unread_layout_note(dims, rig, names, value_roles)
     names = [str(x) for x in names]
     if any(re.search(r"[\u3400-\u9fff]", name) for name in names):
         return "none", ("Kinematic checks unavailable because the recorded Chinese value names are outside the joint "
@@ -2458,16 +2457,122 @@ def seven_value_layout(dims: int, rig: str, names: list[str] | None = None, *, v
         return "none", unknown
     if any(grip(x) for x in names):
         return "none", ("Kinematic checks unavailable: the recorded state's value names put a gripper elsewhere than "
-                        "seventh in each group of seven, and our checks read six values and then the gripper.")
+                        "last in each arm's values, and our checks read an arm's joints and then its gripper.")
     if unaxed:
         return "none", STATE_UNAXED_NOTE.format(framed)
     if all(names_joint(x) for x in names):
         return "none", (f"Kinematic checks unavailable: the recorded state's value names give {dims} joints and no gripper, "
-                        "and our checks read six joints and a gripper per arm.")
+                        "and our checks read named joints and then a gripper per arm.")
     placed = next((x for g in groups for x in g[:6] if last[x] in STATE_POSITION_AXES), None)
     if placed:
         return "none", STATE_PART_POSE_NOTE.format(placed)
     return "none", unknown
+
+
+def _name_span(names: list[str]) -> str:
+    """A list of value names as a reader is shown it: all of up to four, else the first and the last."""
+    return ", ".join(names) if len(names) <= 4 else f"{names[0]} to {names[-1]}"
+
+
+def unread_layout_note(dims: int, rig: str, names=None, value_roles=None) -> str:
+    """Why a recorded state of dims values is no layout the checks read, naming what the recording leaves out: value
+    names, a name that says a joint, a gripper or a pose axis, a gripper, or the same joints and then a gripper for
+    each arm. Original values remain signals."""
+    per = ("named joints and then a gripper per arm" if rig == "teleop_arms"
+           else "a 6D pose and an opening per gripper")
+    head = f"Kinematic checks unavailable: the recorded state has {dims} values per frame"
+    tail = f"; our checks read {per}. Original values remain signals."
+    if not names or len(names) != dims:
+        return head + " and names none of them, so nothing says which values are joints and which is the gripper" + tail
+    names = [str(x) for x in names]
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    words = {x: state_words(x) for x in names}
+    axis = lambda x: bool(words[x]) and words[x][-1] in STATE_AXIS_WORDS | {"w", "qx", "qy", "qz", "qw", "rw"}
+    grippers = [x for x, r in zip(names, roles) if names_gripper(x) or r == "gripper"]
+    joints = [x for x, r in zip(names, roles) if (names_joint(x) or r == "joint") and x not in grippers]
+    if not grippers and not joints and not any(axis(x) for x in names):
+        return (head + f", and its value names ({_name_span(names)}) name no joint, gripper or pose axis, so nothing "
+                "says which values are joints and which is the gripper" + tail)
+    # a w component (qw, rw, q_w) makes the rotation values a quaternion, x y z w by their names
+    quaternion = [x for x in names if STATE_QUAT_NAME.search(x) or words[x][-1:] in (["qw"], ["rw"])]
+    if quaternion:
+        quaternion = [x for x in names if STATE_QUAT_NAME.search(x)
+                      or words[x][-1:] in (["qx"], ["qy"], ["qz"], ["qw"], ["rx"], ["ry"], ["rz"], ["rw"])]
+    if quaternion and not joints:
+        return (head + f", and its value names give a quaternion ({', '.join(quaternion)}); our checks read a "
+                "position, a roll, pitch and yaw and an opening per gripper, or named joints and then a gripper per "
+                "arm. Original values remain signals.")
+    if joints and not grippers:
+        return head + f", and its value names give {len(joints)} joints and no gripper" + tail
+    return (head + f", and its value names ({_name_span(names)}) do not give the same named joints and then one "
+            "gripper for each of one or two arms" + tail)
+
+
+# An arm of any number of joints other than six (a Franka's seven, a WidowX's six is the layout the checks read as
+# recorded) joins the checks with its own width: each arm's values are its joints, then its gripper, J + 1 values per
+# arm, which the state contract records as arm_width (declared_contract) and every reader of the prepared state takes
+# from it (state_arm_width). Only names settle it: every value but the last of each arm names a joint by
+# STATE_JOINT_WORDS (or its joint_names role), the last names a gripper, and one or two arms have the same joints.
+MIN_ARM_JOINTS, MAX_ARM_JOINTS = 2, 12
+JOINT_ARM_ARMS = (1, 2)            # the canonical layout the checks fill (checks/capture_qc.py) holds two actors
+
+
+def joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
+    """How many arms (one or two) a state of dims values holds when its value names give, per arm, the same number of
+    named joints (MIN_ARM_JOINTS to MAX_ARM_JOINTS) and then a named gripper, read by the same words as
+    seven_value_layout's joints (no position axis, no velocity, effort or other quantity, no quaternion, no numbered
+    pose field); None for any other layout, or unnamed or repeated names."""
+    if rig != "teleop_arms" or not names or len(names) != dims or len(set(map(str, names))) != dims:
+        return None
+    names = [str(x) for x in names]
+    if any(re.search(r"[㐀-鿿]", name) for name in names):
+        return None
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    grip = [names_gripper(x) or r == "gripper" for x, r in zip(names, roles)]
+    arms = sum(grip)
+    if arms not in JOINT_ARM_ARMS or dims % arms:
+        return None
+    width = dims // arms
+    if not MIN_ARM_JOINTS <= width - 1 <= MAX_ARM_JOINTS:
+        return None
+    for i, (name, role) in enumerate(zip(names, roles)):
+        words = state_words(name)
+        last = words[-1] if words else ""
+        if i % width == width - 1:
+            if not grip[i]:
+                return None
+            continue
+        if grip[i] or not (names_joint(name) or role == "joint") or last in STATE_POSITION_AXES \
+                or STATE_QUAT_NAME.search(name) or "base" in words \
+                or (set(words) & STATE_NOT_POSITION_WORDS and not set(words) & STATE_POSITION_WORDS) \
+                or (set(words) & STATE_FRAME_WORDS and last.isdigit()):
+            return None
+    return arms
+
+
+def arm_groups(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None, int]:
+    """(kind, note, width): a recorded or prepared state's layout by seven_value_layout's reading of seven values per
+    arm or gripper (width JOINT_DIMS), or, when that reads none, arms of named joints and a gripper of another width
+    (joint_arms, kind "joints"). The note is seven_value_layout's when neither reads it."""
+    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
+    if kind != "none":
+        return kind, note, JOINT_DIMS
+    arms = joint_arms(dims, rig, names, value_roles)
+    if arms is not None:
+        return "joints", None, dims // arms
+    return kind, note, JOINT_DIMS
+
+
+def state_arm_width(ctx: dict) -> int:
+    """The values per arm or gripper of an episode's prepared state: the arm_width its state contract records for arms
+    of joints and a gripper of another width than JOINT_DIMS (declared_contract), else JOINT_DIMS. Every reader of the
+    prepared state (label/state.py, label/episode.py, checks/capture_qc.py, checks/stream_pairing.py) steps through the
+    arms by it."""
+    contract = ctx.get("state_contract") if isinstance(ctx, dict) else None
+    width = contract.get("arm_width") if isinstance(contract, dict) else None
+    if ctx.get("state_kind") == "joints" and type(width) is int and MIN_ARM_JOINTS + 1 <= width <= MAX_ARM_JOINTS + 1:
+        return width
+    return JOINT_DIMS
 
 
 # An arm of five joints and a gripper (SO-100, SO-101 and Koch name theirs shoulder_pan, shoulder_lift, elbow_flex,
@@ -2498,11 +2603,11 @@ def arm_layout(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[st
     """The one reading of a recorded state's layout from its width and value names, which the convert path
     (with_absent_joints) and state_layout share, so a quote's note and a prepared episode never disagree: (kind, note,
     five_joint), where five_joint is how many arms record five joints and a gripper (SO-100, SO-101, Koch), read as
-    joints with a held sixth joint (five_joint_arms), and None for every other layout, read by seven_value_layout."""
+    joints with a held sixth joint (five_joint_arms), and None for every other layout, read by arm_groups."""
     arms = five_joint_arms(dims, rig, names, value_roles)
     if arms is not None:
         return "joints", None, arms
-    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
+    kind, note, _ = arm_groups(dims, rig, names, value_roles=value_roles)
     return kind, note, None
 
 
@@ -2666,19 +2771,41 @@ def physical_state_layout(dims: int, rig: str, names=None, *, metadata=None, val
     rotation vectors converted to roll, pitch and yaw (rotation_vectors), whose names still say rx, ry and rz
     (rotation_names)."""
     names = rotation_names(names, conversion)
-    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
+    kind, note, width = arm_groups(dims, rig, names, value_roles=value_roles)
     if kind == "none":
         return kind, note
     units = state_units(metadata or {}, unit_names(names, conversion), dims)
-    expected = ["rad"] * 6 if kind == "joints" else ["m"] * 3 + ["rad"] * 3
-    if any(units[offset + i] != unit for offset in range(0, dims, 7) for i, unit in enumerate(expected)):
-        return "none", ("Kinematic checks unavailable: physical state units are undeclared, conflicting, or outside "
-                        "the supported metre and radian contract. Original readings remain signals without rescaling.")
+    expected = ["rad"] * (width - 1) if kind == "joints" else ["m"] * 3 + ["rad"] * 3
+    found = [units[offset + i] for offset in range(0, dims, width) for i in range(len(expected))]
+    if any(unit != want for unit, want in zip(found, expected * (dims // width))):
+        return "none", units_note(kind, width, found, names)
     return kind, None
 
 
+def units_note(kind: str, width: int, found: list, names) -> str:
+    """Why a state whose names give a layout the checks read is still left out for its units: which values have no
+    declared unit, conflicting ones, or another unit than the radians (and metres) the checks read."""
+    what = (f"{width - 1} joints and then a gripper per arm" if kind == "joints"
+            else "a position, a roll, pitch and yaw and an opening per gripper")
+    values = "joint positions" if kind == "joints" else "pose values"
+    wanted = "radians" if kind == "joints" else "metres and radians"
+    other = sorted({str(u) for u in found if u is not None and u not in ("rad", "m")})
+    if all(u is None for u in found):
+        why = (f"no unit is declared for the {values} and their readings show neither radians nor degrees"
+               if kind == "joints" else f"no unit is declared for the {values}")
+    elif "conflicting units" in other:
+        why = f"the declared units of the {values} conflict"
+    elif any(u is None for u in found):
+        why = f"a unit is declared for only some of the {values}"
+    else:
+        why = f"the {values} are declared in {', '.join(other) or 'other units'}, not {wanted}"
+    return (f"Kinematic checks unavailable: the recorded state's value names give {what}, but {why}; our checks read "
+            f"{wanted}, so a unit declared in the dataset's metadata (units) lets them run. Original readings remain "
+            "signals without rescaling.")
+
+
 DEGREE_UNITS = {"deg", "degree", "degrees"}
-DEGREE_EVIDENCE_JOINTS = 3     # of an arm's six joints that must read past one turn in radians
+DEGREE_EVIDENCE_JOINTS = 3     # of an arm's joints that must read past one turn in radians
 STATE_UNIT_CONTRADICTED = "state_unit_contradicted"     # reader issue: readings only degrees explain, declared radians
 
 
@@ -2774,31 +2901,73 @@ def unit_names(names, conversion):
 
 
 def _joint_columns(readings, names, roles, rig) -> list[int] | None:
-    """The six joint columns of each arm of a joint state (state_layout "joints"), else None."""
+    """The joint columns of each arm of a joint state (arm_groups "joints"), every value of an arm but its gripper,
+    else None."""
     if readings is None or getattr(readings, "ndim", 0) != 2:
         return None
     dims = readings.shape[1]
-    if not names or len(names) != dims or seven_value_layout(dims, rig, names, value_roles=roles)[0] != "joints":
+    if not names or len(names) != dims:
         return None
-    return [offset + i for offset in range(0, dims, 7) for i in range(6)]
+    kind, _, width = arm_groups(dims, rig, names, value_roles=roles)
+    if kind != "joints":
+        return None
+    return [offset + i for offset in range(0, dims, width) for i in range(width - 1)]
 
 
-def degree_evidence(readings, columns) -> list[int] | None:
-    """How many of each arm's six joints read beyond one turn, when the readings prove degrees, else None. Radians are
-    never more than one turn for most of an arm's joints, so at least DEGREE_EVIDENCE_JOINTS of each arm's six joints
-    reading beyond 2 pi, with every joint within two turns of degrees (720), tells degrees from radians."""
+def _arm_joints(columns: list[int]) -> list[list[int]]:
+    """The joint columns of _joint_columns, arm by arm: a run of consecutive columns is one arm's joints."""
+    arms = []
+    for c in columns:
+        if arms and c == arms[-1][-1] + 1:
+            arms[-1].append(c)
+        else:
+            arms.append([c])
+    return arms
+
+
+def _joint_peaks(readings, columns) -> list[np.ndarray] | None:
+    """Each arm's largest reading of each joint (_arm_joints), or None when some joint has no finite reading."""
     values = np.abs(np.asarray(readings, dtype=float)[:, columns])
     values[~np.isfinite(values)] = np.nan
     if not len(values) or np.isnan(values).all(axis=0).any():
         return None
-    peak = np.nanmax(values, axis=0)
+    peak = dict(zip(columns, np.nanmax(values, axis=0)))
+    return [np.array([peak[c] for c in arm]) for arm in _arm_joints(columns)]
+
+
+def degree_evidence(readings, columns) -> list[int] | None:
+    """How many of each arm's joints read beyond one turn, when the readings prove degrees, else None. Radians are
+    never more than one turn for most of an arm's joints, so at least DEGREE_EVIDENCE_JOINTS of each arm's joints (all
+    of an arm of fewer) reading beyond 2 pi, with every joint within two turns of degrees (720), tells degrees from
+    radians."""
+    peaks = _joint_peaks(readings, columns)
+    if peaks is None:
+        return None
     beyond = []
-    for offset in range(0, len(columns), 6):
-        arm = peak[offset:offset + 6]
-        if int(np.sum(arm > 2 * np.pi)) < DEGREE_EVIDENCE_JOINTS or bool(np.any(arm > 720)):
+    for arm in peaks:
+        if int(np.sum(arm > 2 * np.pi)) < min(DEGREE_EVIDENCE_JOINTS, len(arm)) or bool(np.any(arm > 720)):
             return None
         beyond.append(int(np.sum(arm > 2 * np.pi)))
     return beyond
+
+
+# Joint positions with no declared unit are read as radians when the readings leave no other unit: no joint of any arm
+# beyond one turn (2 pi), which degrees, a 0 to 100 or -100 to 100 range and encoder counts pass on an arm that moves
+# through a task, and some joint of each arm beyond RADIAN_EVIDENCE_MIN, which a value normalised to -1 to 1 or 0 to 1
+# (or a count of turns) never reaches. Degrees stay possible only for an arm whose every joint stays within 6 degrees
+# of zero for the whole episode. Measured 2026-12-09 on one data file of DROID (1,074 Franka episodes, largest joint
+# 2.04 to 4.25 per episode) and all 50 episodes of ALOHA static cups open (1.17 to 1.49 per arm): every arm passes.
+RADIAN_EVIDENCE_MIN = 1.05
+
+
+def radian_evidence(readings, columns) -> float | None:
+    """The largest joint reading (radians) when the readings prove radians by the rule above, else None."""
+    peaks = _joint_peaks(readings, columns)
+    if peaks is None:
+        return None
+    if any(bool(np.any(arm > 2 * np.pi)) or not bool(np.any(arm > RADIAN_EVIDENCE_MIN)) for arm in peaks):
+        return None
+    return round(float(max(float(arm.max()) for arm in peaks)), 4)
 
 
 RADIAN_UNITS = {"rad", "radian", "radians"}
@@ -2867,13 +3036,26 @@ def joint_degrees(readings, names, roles, units, rig) -> dict | None:
     return {"from": "deg", "to": "rad", "columns": columns, "basis": "readings", "joints_beyond_one_turn": beyond}
 
 
+def joint_radians(readings, names, roles, units, rig) -> dict | None:
+    """The record of a joint state whose joint columns declare no unit and whose readings prove radians
+    (radian_evidence): no conversion, the unit read from the readings, for the contract. None otherwise."""
+    columns = _joint_columns(readings, names, roles, rig)
+    if columns is None or any(units[c] is not None for c in columns):
+        return None
+    largest = radian_evidence(readings, columns)
+    if largest is None:
+        return None
+    return {"from": "undeclared", "to": "rad", "columns": columns, "basis": "readings", "largest_reading": largest}
+
+
 def qualified_state(readings, names, roles, units, rig, source: str, issues: list | None = None):
     """The one rule every reader (LeRobot, HDF5, MCAP) qualifies a recorded state or command array by, before it may
     join kinematic checks: (kind, note, readings, units, conversion). units are the array's declared units
     (state_units, which reads the metadata and the names). Joints in degrees, declared or proven by the readings
     (joint_degrees), are converted to radians, and a pose's rotation vectors its documentation declares
-    (rotation_vectors) to roll, pitch and yaw, and the conversion is returned for the contract; the layout and units
-    are then checked (physical_state_layout). Joints declared in radians whose readings meet the degree evidence
+    (rotation_vectors) to roll, pitch and yaw, joints declared in no unit whose readings prove radians (joint_radians)
+    take radians unchanged, and the conversion or that record is returned for the contract; the layout and units are
+    then checked (physical_state_layout). Joints declared in radians whose readings meet the degree evidence
     (degree_evidence) keep their declared unit, but the readings contradict it, so the array is left out of
     kinematic checks (kind "none") and a reader issue saying so goes into issues, named by source. A kind of "none"
     returns the readings and units as recorded."""
@@ -2884,6 +3066,11 @@ def qualified_state(readings, names, roles, units, rig, source: str, issues: lis
         degrees = rotation_vectors(readings, names, roles, units, rig)
         if degrees is not None:
             converted, converted_units = in_euler(readings, units, degrees)
+    if degrees is None:
+        degrees = joint_radians(readings, names, roles, units, rig)
+        if degrees is not None:
+            read = set(degrees["columns"])
+            converted_units = ["rad" if i in read else unit for i, unit in enumerate(units)]
     kind, note = physical_state_layout(dims, rig, names, value_roles=roles, metadata={"units": converted_units},
                                        conversion=degrees)
     if kind == "none":
@@ -2894,7 +3081,7 @@ def qualified_state(readings, names, roles, units, rig, source: str, issues: lis
         if beyond is not None:
             whose = "each arm" if len(beyond) > 1 else "the arm"
             what = (f"{source} declares its joints in radians, but {' and '.join(str(b) for b in beyond)} of {whose}'s "
-                    "six joints read beyond one turn (2 pi) and none beyond 720, which only degrees explain; the "
+                    "joints read beyond one turn (2 pi) and none beyond 720, which only degrees explain; the "
                     "declared unit is kept and the state is left out of kinematic checks.")
             if issues is not None:
                 issues.append({"kind": STATE_UNIT_CONTRADICTED, "signal": source, "what": what})
@@ -2907,17 +3094,24 @@ def joined_conversion(conversions: list, widths: list[int]) -> dict | None:
     """One record of the columns converted from degrees across arrays joined side by side (each widths wide, in
     order), from each array's own (qualified_state), or None when none was converted."""
     columns, bases, beyond, offset = [], [], [], 0
+    read, largest = [], []          # joints in no declared unit whose readings prove radians (joint_radians)
     for conversion, width in zip(conversions, widths):
         if conversion and conversion.get("from") == "deg":
             columns += [offset + c for c in conversion["columns"]]
             bases.append(conversion["basis"])
             beyond += conversion.get("joints_beyond_one_turn") or []
+        elif conversion and conversion.get("from") == "undeclared":
+            read += [offset + c for c in conversion["columns"]]
+            largest.append(conversion["largest_reading"])
         offset += width
     if not columns:
-        return None
+        return {"from": "undeclared", "to": "rad", "columns": read, "basis": "readings",
+                "largest_reading": max(largest)} if read else None
     out = {"from": "deg", "to": "rad", "columns": columns, "basis": " and ".join(sorted(set(bases)))}
     if beyond:
         out["joints_beyond_one_turn"] = beyond
+    if read:
+        out["radians_by_readings"] = read
     return out
 
 
@@ -4651,10 +4845,11 @@ def video_views_episode(ep: Path, files: dict, rig: str, dataset: str, extra: di
     if held:
         ctx["placeholder_frames"] = held
     if state is not None:
-        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or seven_value_layout(
+        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or arm_groups(
             state.shape[1], rig, state_names, value_roles=ctx.get("state_value_roles"))[0]
-        if state.shape[1] in (JOINT_DIMS, 2 * JOINT_DIMS) and "state_identities" not in ctx:
-            record_state_identity(ctx, (ctx.get("source") or {}).get("state"), state_names, state.shape[1])
+        width = state_arm_width(ctx)
+        if state.shape[1] in (width, 2 * width) and "state_identities" not in ctx:
+            record_state_identity(ctx, (ctx.get("source") or {}).get("state"), state_names, state.shape[1], width)
     write_depth(ep, ctx, dep, dtimes)
     if depth_placement:
         ctx.update(depth_presentation_times="depth_presentation_times.npz", depth_camera_clock=depth_notes)
@@ -7516,7 +7711,8 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_groups:
         record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
-            else state_value_names(feats, state), state.shape[1])
+            else state_value_names(feats, state), state.shape[1], state_arm_width({"state_kind": kind,
+                                                                                  "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         # no observation.state, or one with no numbers, is a state not recorded; a data file that did not come is
@@ -8485,7 +8681,8 @@ def _convert_image_episode(item, rig, ep, dataset, df, fps, state, action, extra
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_columns:
         record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
-            else state_value_names(r["features"], state), state.shape[1])
+            else state_value_names(r["features"], state), state.shape[1],
+            state_arm_width({"state_kind": kind, "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         note = missing_lerobot_state(df)
@@ -9649,15 +9846,16 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
                 names and len(names) == dims and dims in (7, 14)
                 and all(names_gripper(names[i + 6]) for i in range(0, dims, 7))
                 and all(names_joint(names[i + j]) and not names_gripper(names[i + j])
-                        for i in range(0, dims, 7) for j in range(6))):
+                        for i in range(0, dims, 7) for j in range(6))) \
+                and joint_arms(dims, rig, names) is None:
             fail(name, f"The recorded array {physical(name)} has an ambiguous action or state meaning without "
-                       "six named joints and a gripper per arm; its original values remain a signal.", "layout")
+                       "named joints and then a gripper per arm; its original values remain a signal.", "layout")
             continue
         if names is None and H5_JOINT_ARRAY.search(own(name)) and dims in (7, 14):
             # the file names no value, but the array's name says every value is a joint, so there is no gripper
             fail(name, f"Labelled from the video: the array's name says every value is a joint, so its {dims} values "
                          f"are {dims} joints and no gripper, and our checks read "
-                         + ("six joints and a gripper per arm." if rig == "teleop_arms" else
+                         + ("named joints and then a gripper per arm." if rig == "teleop_arms" else
                             "a 6D pose and an opening per gripper.") + f" The recorded state is the HDF5 array {name}.",
                  "layout")
             continue
@@ -9682,8 +9880,10 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     # half of a two arm state, left first, as joint_state reads two sided arm channels
     first = read[0]
     other = next((r for r in read[1:] if side_of(first[0]) and side_of(r[0]) not in (None, side_of(first[0]))), None)
+    # (each one arm: seven values, or the joints and gripper of an arm of another width, arm_groups)
     arms = sorted([first, other], key=lambda r: side_of(r[0]) != "left") \
-        if rig == "teleop_arms" and other and first[1].shape[1] == other[1].shape[1] == JOINT_DIMS else [first]
+        if rig == "teleop_arms" and other and first[1].shape[1] == other[1].shape[1] == arm_groups(
+            first[1].shape[1], rig, first[2])[2] else [first]
     # one side's arm whose other side's array failed is half a state, so neither is read, as joint_state reads no arm
     # when one side's channel is not the layout; the note gives the side that failed and why
     lost = ({"left": "right", "right": "left"}.get(side_of(first[0])), unsided(first[0]))
@@ -9695,21 +9895,23 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
         side = side_of(name) if len(arms) > 1 else None
         return next((k for k in signals if H5_ACTION_NAME.search(own(k)) and np.shape(signals[k]) == shape
                      and (side is None or side_of(k) == side)
-                     and qualify(k)[0] == seven_value_layout(shape[1], rig, meta.get(name, {}).get("names"))[0]
+                     and qualify(k)[0] == arm_groups(shape[1], rig, meta.get(name, {}).get("names"))[0]
                      and (meta.get(k) or {}).get("aligned_by") not in (COARSE_CLOCK, ALIGNED_CAMERA)
                      and not (meta.get(k) or {}).get("clock_problem")
                      and filled(np.asarray(signals[k], dtype=np.float64),
-                                seven_value_layout(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
+                                arm_groups(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
     combined_names = [value for _, _, names in arms for value in names]
-    if seven_value_layout(len(combined_names), rig, combined_names)[0] == "none":
+    combined_kind, _, combined_width = arm_groups(len(combined_names), rig, combined_names)
+    if combined_kind == "none":
         return None, None, None, None, StateNote(
             "Recorded state groups do not share one supported physical layout; original values remain signals.", "layout")
     acts = [command(name, a.shape) for name, a, _ in arms]
     arm_dims = [a.shape[1] for _, a, _ in arms]
     if identity_ctx is not None:
-        record_state_groups(identity_ctx, [(source_claims[name], nm, a.shape[1]) for name, a, nm in arms])
+        record_state_groups(identity_ctx, [(source_claims[name], nm, a.shape[1], combined_width)
+                                           for name, a, nm in arms])
         from prepare.state_contract import declared_contract, source_action_semantics
-        kind = seven_value_layout(len(combined_names), rig, combined_names)[0]
+        kind = combined_kind
         command = None
         if all(acts):
             action_names = [value for key in acts for value in meta[key]["names"]]
@@ -9726,7 +9928,7 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     action = None
     if all(acts):
         action = np.concatenate([
-            filled(qualify(k)[2], seven_value_layout(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
+            filled(qualify(k)[2], arm_groups(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
             axis=1)
         for k in acts:
             signals.pop(k)
@@ -11430,7 +11632,8 @@ def qualify_arm_stream(streams: dict, key: str, issues: list | None = None) -> t
 def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
                 issues: list | None = None) -> tuple[np.ndarray | None, np.ndarray | None, StateNote | None]:
     """(state, action, note): the arms' joints and grippers interpolated onto the anchor camera's frame times q (the
-    same clock as the streams), 7 values per arm, left arm first; the leader or command channels, when they match, as
+    same clock as the streams), 7 values per arm (or the joints and gripper of an arm of another width), left arm
+    first; the leader or command channels, when they match, as
     the action. None with a note when the streams are not a layout the checks read ("layout") or an arm does not
     cover the footage ("short", StateNote). Each arm channel is qualified as every reader's state is
     (qualify_arm_stream), and the reader issues that finds go into issues."""
@@ -11447,12 +11650,15 @@ def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
         return None, None, StateNote("Labelled from the cameras, because the recorded arm channels do not say "
                                      "which arm is which.", "layout")
     dims = [streams[st[s]]["pos"].shape[1] for s in order]
-    if any(d != JOINT_DIMS for d in dims):
+    # each arm channel is one arm: six joints and a gripper, or as many joints as its value names give and then its
+    # gripper (joint_arms: a Franka's seven), every arm the same width
+    one_arm = lambda s: joint_arms(dims[order.index(s)], "teleop_arms", streams[st[s]].get("names")) == 1
+    if any(d != JOINT_DIMS for d in dims) and not (len(set(dims)) == 1 and all(one_arm(s) for s in order)):
         return None, None, StateNote(f"Labelled from the cameras, because the recorded arms have "
-                                     f"{' and '.join(map(str, dims))} values per frame and our checks read six joints "
-                                     "and a gripper per arm.", "layout")
+                                     f"{' and '.join(map(str, dims))} values per frame and our checks read named "
+                                     "joints and then a gripper per arm.", "layout")
     for s in order:
-        # the channel's own value names settle six joints and a gripper against seven joints (a Franka arm)
+        # the channel's own value names settle joints and a gripper against joints alone (a Franka arm's seven)
         kind, why = qualify_arm_stream(streams, st[s], issues)
         if kind != "joints":
             return None, None, StateNote(why or ("Labelled from the cameras, because the recorded arm channels name "
@@ -11489,7 +11695,7 @@ def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
                                      f"{gap_words(gap[1], float(q[0]))}.", "short")
     state = np.concatenate([r for r, _ in rows], axis=1)
     action = None
-    if all(s in act and streams[act[s]]["pos"].shape[1] == JOINT_DIMS and covers(act[s])
+    if all(s in act and streams[act[s]]["pos"].shape[1] == dims[0] and covers(act[s])
            and qualify_arm_stream(streams, act[s])[0] == "joints"
            and coarse_rows(streams[act[s]]["t"])[1] is None and not streams[act[s]].get("clock_errors")
            and (not clock or streams[act[s]].get("clocks", {clock}) == {clock}) for s in order):
@@ -11551,7 +11757,8 @@ def joint_state_order(arms: dict) -> list[str]:
 def record_joint_state_identity(ctx: dict, streams: dict) -> None:
     arms = arm_streams(streams, False)
     keys = [arms[s] for s in joint_state_order(arms)]
-    record_state_groups(ctx, [(_topic(streams, k), streams[k].get("names"), streams[k]["pos"].shape[1])
+    record_state_groups(ctx, [(_topic(streams, k), streams[k].get("names"), streams[k]["pos"].shape[1],
+                               arm_groups(streams[k]["pos"].shape[1], "teleop_arms", streams[k].get("names"))[2])
                               for k in keys])
     from prepare.state_contract import declared_contract
     def contract(selected):
@@ -14964,8 +15171,9 @@ def measure_gripper_range(out: Path, ids: list[str]) -> list | None:
     for d in todo:
         with np.load(d / "state.npz") as z:
             st = z["state"]
-        if st.ndim == 2 and st.shape[1] % 7 == 0:
-            vals.append(np.asarray(st[:, 6::7], dtype=np.float64).ravel())
+        width = state_arm_width(ctxs[d])
+        if st.ndim == 2 and st.shape[1] % width == 0:
+            vals.append(np.asarray(st[:, width - 1::width], dtype=np.float64).ravel())
     if not vals:
         return None
     v = np.concatenate(vals)

@@ -245,7 +245,9 @@ def test_a_state_without_informative_names_stays_unqualified():
             want = formats.state_layout(dims, rig)
             assert want[0] == "none"
             assert formats.state_layout(dims, rig, None) == want
-            assert formats.state_layout(dims, rig, [f"motor_{i}" for i in range(dims)]) == want
+            # index names (motor_0 ..) establish no role either; the note says the names name no joint or gripper
+            motor = formats.state_layout(dims, rig, [f"motor_{i}" for i in range(dims)])
+            assert motor[0] == "none" and (motor[1] is None) == (want[1] is None)
 
 
 POSE_NAMES = ["x_m", "y_m", "z_m", "roll_rad", "pitch_rad", "yaw_rad", "gripper"]

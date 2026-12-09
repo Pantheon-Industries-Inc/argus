@@ -213,10 +213,13 @@ def canonical_states(ep: dict) -> dict:
     out = {"states": states, "valid": valid, "actors": names, "kind": kind, "nonfinite": [], "shape_ok": True}
     if kind == "none":
         return out
-    if s.ndim != 2 or s.shape[1] not in (7, 14):
+    # each arm's recorded values: seven, or the joints and gripper of an arm of another number of joints (arm_width);
+    # the canonical layout keeps seven per actor, the gripper seventh, and leaves a joint state's joints unread
+    w = me.arm_width(ep)
+    if s.ndim != 2 or s.shape[1] not in (w, 2 * w):
         out["shape_ok"] = False
         return out
-    n_act = s.shape[1] // 7
+    n_act = s.shape[1] // w
     a, b = me.state_span(ep)
     # a stretch the reader left untracked (prepare/formats.py fill_tracked: an actor with no reading for longer than it
     # fills) is a data issue of its own (state_untracked), so its empty rows are not repeated as broken values here
@@ -225,7 +228,7 @@ def canonical_states(ep: dict) -> dict:
     # cannot be compared, so no step is read across them, and they are not a broken value of the recording
     moved = me.map_change_frames(ep)
     for g in range(n_act):
-        block = s[a:b, 7 * g:7 * g + 7]
+        block = s[a:b, w * g:w * g + w]
         # a row with a missing (NaN) or infinite value is reported and left out (invalid); every other row is checked
         ok = np.isfinite(block).all(axis=1)
         bad = ~ok & ~(np.isnan(block).all(axis=1) if untracked else False) & ~moved[a:b, g]
@@ -239,7 +242,7 @@ def canonical_states(ep: dict) -> dict:
             if len(rows):
                 states[rows, o + 3:o + 6] = Rotation.from_euler("xyz", block[ok, 3:6]).as_rotvec()
             valid[rows, o:o + 6] = True
-        states[rows, o + 6] = block[ok, 6]
+        states[rows, o + 6] = block[ok, w - 1]
         valid[rows, o + 6] = True
     return out
 
@@ -849,6 +852,7 @@ def assess(feats: dict) -> dict:
         if not movers:
             return None
         s_raw = np.asarray(ep["state"], dtype=np.float64)
+        w = me.arm_width(ep)
         for g in movers:
             o = 7 * g
             if kind == "ee_pose":
@@ -859,7 +863,7 @@ def assess(feats: dict) -> dict:
                     return (f"the recorded {names[g]} pose moves {path * 100:.0f} cm and turns "
                             f"{np.degrees(turn):.0f} deg")
             elif kind == "joints":
-                jt = float(np.nansum(np.abs(np.diff(s_raw[a:b + 1, o:o + 6], axis=0))))
+                jt = float(np.nansum(np.abs(np.diff(s_raw[a:b + 1, w * g:w * g + w - 1], axis=0))))
                 if jt >= 0.1:
                     return f"the recorded {names[g]} arm joints move {np.degrees(jt):.0f} deg in total"
         return ""
