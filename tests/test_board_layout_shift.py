@@ -5,10 +5,11 @@ Every part of an episode fills in after the page appears: the episode list and t
 read, the episode's panels once it is drawn, and each video's size only once its metadata arrives. A part that takes
 its size only when it fills in pushes everything under it down, and a person reading the board sees it jump (a review
 of a ROS 2 upload measured 0.26 on a full-screen board at 1440px on 2026-12-09, and this test measured 0.19 to 0.39
-before the page reserved each part's space, and 0.0003 to 0.0022 after). This test serves a teleop board of a scene camera and two wrist cameras
-with real clips (board/serve.py), opens it in headless Chrome at 1280px to 1920px with a layout-shift observer
-installed before the page's first byte, waits for the episode and its videos, then seeks the main video through the
-clip as a person scrubbing does, and asks for a total shift under 0.05. Without Chrome or ffmpeg the test is skipped."""
+before the page reserved each part's space, and 0.0006 to 0.012 after). This test serves a teleop board of a scene
+camera and two wrist cameras with real clips (board/serve.py), opens it in headless Chrome at 1280px to 1920px with a
+layout-shift observer installed before the page's first byte, waits for the episode and its videos, then seeks the
+main video through the clip as a person scrubbing does, and asks for a total shift under 0.05. Without Chrome or
+ffmpeg the test is skipped."""
 from __future__ import annotations
 
 import json
@@ -123,7 +124,7 @@ def layout_shift(browser: str, url: str, width: int, height: int = 900, timeout:
             close()
 
 
-# the scene camera at the shape of the panes' boxes (16:9), and at another (4:3) that the box letterboxes
+# the scene camera at the shape of its pane's box (4:3), and at 16:9, which the box letterboxes
 @pytest.mark.skipif(not chrome() or not shutil.which("ffmpeg"), reason="Chrome or ffmpeg is not installed")
 @pytest.mark.parametrize("width,scene", [(1280, "640x360"), (1440, "640x360"), (1920, "640x360"), (1440, "640x480")])
 def test_board_does_not_move_while_it_loads_and_is_scrubbed(tmp_path, monkeypatch, width, scene):
