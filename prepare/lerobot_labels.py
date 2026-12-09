@@ -78,14 +78,21 @@ def own_indices(df, column):
         return None
 
 
+def _empty(claims):
+    """Whether every row recorded for one index holds no value: an empty or blank task and nothing else."""
+    return all(all(v is None or (isinstance(v, str) and not v.strip()) for v in c['fields'].values()) for c in claims)
+
+
 def represent_table_rows(ctx, path, rows, column, df):
     """Mark a retained task table's rows represented, so the table alone never opens an evidence inspection
     (label/source_eligibility.py needs_extra_evidence). A row this episode's frames do not point to is about other
     episodes, and a row they point to that holds one task text reaches the prompt as the instruction or a recorded
-    step. Only a row the episode points to that names no single task (empty, or conflicting rows for one index)
-    stays unrepresented, so only that episode is inspected. DROID, fractal and bridge each carry one empty task row
-    in tables of hundreds to tens of thousands of rows, and before this every episode of a LeRobot v2 dataset with a
-    tasks.jsonl was inspected and labelled alone. When the episode's own indices cannot be read, nothing is marked."""
+    step. An empty row (no field holds a value) has nothing an inspection could read, so it is represented too, and
+    the reader's issue for it stays on the episode. Only a row the episode points to that conflicts (rows for one
+    index that disagree, or several text fields) stays unrepresented, so only that episode is inspected. DROID,
+    fractal and bridge each carry one empty task row, and 22% of DROID 1.0.1's episodes (145h of 511h) point to it;
+    before this every episode of a LeRobot v2 dataset with a tasks.jsonl was inspected and labelled alone. When the
+    episode's own indices cannot be read, nothing is marked."""
     from collections import defaultdict
     from label.source_eligibility import mark_json
     from prepare.annotations import _label
@@ -105,7 +112,7 @@ def represent_table_rows(ctx, path, rows, column, df):
         numbers[index].append(number)
     represented = ctx.setdefault('represented_source_members', {})
     for index, at in numbers.items():
-        if index in own and _label(claims[index])['why'] is not None:
+        if index in own and _label(claims[index])['why'] is not None and not _empty(claims[index]):
             continue
         for number in at:
             mark_json(represented, str(path), f'/{number}')
