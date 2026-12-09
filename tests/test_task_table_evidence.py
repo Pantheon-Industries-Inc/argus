@@ -33,11 +33,39 @@ def test_a_task_table_opens_an_inspection_only_for_an_episode_whose_own_row_conf
     ctx = _prepared(tmp_path, tasks, {0: 0, 1: 1, 2: 2, 3: 3})
     by_task = {c['episode_index']: c for c in ctx.values()}
     assert len(by_task) == 4
-    # the table is kept whole for every episode, with the empty row in it
-    for c in by_task.values():
-        table = next(v for k, v in c['recorded_metadata'].items() if k.endswith('tasks.jsonl'))
-        assert table[1] == {'task_index': 1, 'task': ''}
+    # each episode keeps the rows it points to, the empty row and both conflicting rows included
+    rows = {e: next(v for k, v in c['recorded_metadata'].items() if k.endswith('tasks.jsonl'))['rows']
+            for e, c in by_task.items()}
+    assert rows[1] == {'1': {'task_index': 1, 'task': ''}}
+    assert rows[3] == {'3': tasks[3], '4': tasks[4]}
     assert [needs_extra_evidence(by_task[e]) for e in range(4)] == [False, False, False, True]
+
+
+def test_an_episode_keeps_only_the_task_rows_its_frames_point_to(tmp_path):
+    """DROID 1.0.1's tasks.jsonl has 49,607 rows, and every episode's context.json carried all of them three times
+    (recorded_metadata, annotation_tables and the uploader notes), so each context was about 60MB and a dry run spent
+    most of its minutes per episode checking every row's coverage. An episode keeps the rows its own frames point to
+    and the source's row count; its inspection and its prompt notes still see every row it points to."""
+    from label.source_eligibility import needs_extra_evidence
+    tasks = [{'task_index': i, 'task': f'task number {i}'} for i in range(400)]
+    tasks.append({'task_index': 7, 'task': 'a second task for seven'})
+    ctx = _prepared(tmp_path, tasks, {0: 5, 1: 7, 2: 4000})
+    by_episode = {c['episode_index']: c for c in ctx.values()}
+    path = next(k for k in by_episode[0]['recorded_metadata'] if k.endswith('tasks.jsonl'))
+    for e, own in [(0, {'5': tasks[5]}), (1, {'7': tasks[7], '400': tasks[400]}), (2, {})]:
+        c = by_episode[e]
+        text = json.dumps(c)        # counted, not searched with `in`: pytest's explanation of a long text takes minutes
+        assert text.count('task number 234') == 0
+        assert len(text) < 60_000
+        assert c['recorded_metadata'][path]['rows'] == own
+        assert c['recorded_metadata'][path]['rows_in_source'] == 401
+        labels = c['annotation_tables'][path]['task_index']['labels']
+        assert set(labels) == ({'5'} if e == 0 else {'7'} if e == 1 else set())
+        assert c['annotation_tables'][path]['task_index']['indices_in_source'] == 400
+    # the instruction comes from the episode's own row, and its conflicting row reaches the notes
+    assert by_episode[0]['instruction'] == 'task number 5'
+    assert 'a second task for seven' in by_episode[1]['uploader_annotation']
+    assert [needs_extra_evidence(by_episode[e]) for e in range(3)] == [False, True, False]
 
 
 def test_a_clean_task_table_opens_no_inspection(tmp_path):
