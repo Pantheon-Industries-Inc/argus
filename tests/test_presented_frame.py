@@ -238,3 +238,34 @@ video.paused=false;video.currentTime=.3;events.play();events.timeupdate();assert
 clock.dispose();
 '''
     subprocess.run(['node', '-e', script, str(HERE / 'page_functions.js'), str(frame_callbacks).lower()], check=True)
+
+
+def test_playback_draws_every_animation_frame_not_only_on_timeupdate():
+    """While the video plays, the annotations follow each animation frame whose media time moved, with no timeupdate
+    (which Chrome fires about every 250ms); a pause, a pending seek and dispose each stop them."""
+    script = r'''
+const assert=require('assert'),{piece}=require(process.argv[1])();
+const frames=new Map();let nextFrame=0;
+global.requestAnimationFrame=fn=>{frames.set(++nextFrame,fn);return nextFrame;};
+global.cancelAnimationFrame=id=>frames.delete(id);
+const tick=()=>{const due=[...frames.values()];frames.clear();due.forEach(fn=>fn(0));};
+const setup=new Function(piece('setupPresentedVideoClock')+'return setupPresentedVideoClock;')();
+const events={},rendered=[];
+const video={currentTime:0,readyState:4,seeking:false,paused:true,ended:false,error:null};
+const clock=setup(video,(el,event,fn)=>events[event]=fn,t=>rendered.push(t),()=>{});
+events.loadeddata();assert.equal(clock.time(),0);
+assert.equal(frames.size,0,'a paused video draws nothing per frame');
+video.paused=false;events.play();
+const count=rendered.length;
+video.currentTime=1.17;tick();video.currentTime=1.2;tick();tick();video.currentTime=1.23;tick();
+assert.deepEqual(rendered.slice(count),[1.17,1.2,1.23],'each moved frame draws once, with no timeupdate');
+video.paused=true;tick();video.currentTime=1.3;tick();
+assert.equal(frames.size,0,'a pause stops the frame loop');
+assert.equal(rendered.at(-1),1.23);
+video.paused=false;events.play();const drawn=rendered.length;
+clock.begin(40);video.currentTime=40;video.seeking=true;events.seeking();tick();tick();
+assert.equal(rendered.length,drawn,'a pending seek draws nothing until its frame is presented');
+clock.dispose();tick();
+assert.equal(frames.size,0,'dispose cancels the frame loop');
+'''
+    subprocess.run(['node', '-e', script, str(HERE / 'page_functions.js')], check=True)
