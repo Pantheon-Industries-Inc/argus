@@ -129,3 +129,62 @@ def test_an_hdf5_attribute_read_that_never_returns_costs_the_parts_not_the_camer
     ctx = json.loads((tmp_path / 'out' / report['episodes'][0]['episode_id'] / 'context.json').read_text())
     assert ctx['cameras']
     assert any(i['kind'] == 'part_unreadable' and 'cameras alone' in i['what'] for i in ctx['reader_issues'])
+
+
+def _anon_mb() -> float:
+    with open('/proc/self/status') as status:
+        for line in status:
+            if line.startswith('RssAnon:'):
+                return int(line.split()[1]) / 1024
+    raise AssertionError('no RssAnon in /proc/self/status')
+
+
+@pytest.mark.skipif(not os.path.exists('/proc/self/status'), reason='reads the memory of this process from /proc')
+def test_reading_episodes_in_child_processes_keeps_the_parent_memory_flat(tmp_path, monkeypatch):
+    # lerobot/berkeley_autolab_ur5 (1000 rows in meta/episodes) grew the converting process by about 24MB per episode:
+    # every child reader passed back the item it was given, the dataset's root (every metadata row) included, and each
+    # episode's item kept its own copy. Here a root of a few MB grew the parent by that much per episode read; the
+    # reads after the first now leave it within a few MB.
+    import json
+    import av
+    import numpy as np
+    import pandas as pd
+    from prepare import formats
+    monkeypatch.setenv('ARGUS_READER_ISOLATION', '1')
+    camera, fps, frames, rows = 'observation.images.image', 30, 15, 400
+    upload = tmp_path / 'upload'
+    (upload / 'meta' / 'episodes' / 'chunk-000').mkdir(parents=True)
+    (upload / 'meta' / 'info.json').write_text(json.dumps({'codebase_version': 'v3.0', 'fps': fps, 'features': {
+        camera: {'dtype': 'video', 'shape': [36, 64, 3]}, 'observation.state': {'dtype': 'float32', 'shape': [3]}}}))
+    video = upload / 'videos' / camera / 'chunk-000' / 'file-000.mp4'
+    video.parent.mkdir(parents=True)
+    with av.open(str(video), 'w') as container:
+        stream = container.add_stream('mpeg4', rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 36, 'yuv420p'
+        picture = np.zeros((36, 64, 3), np.uint8)
+        for k in range(rows * frames):
+            frame = av.VideoFrame.from_ndarray(picture, format='rgb24')
+            frame.pts = k
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    # the per-episode statistics columns of a LeRobot v3 episode list, as ur5's carry
+    stats = {f'stats/feature_{k}/{name}': [np.full(6, k, np.float64)] * rows
+             for k in range(20) for name in ('min', 'max', 'mean', 'std', 'count')}
+    pd.DataFrame({'episode_index': range(rows), 'length': [frames] * rows, 'tasks': [['pick']] * rows,
+                  f'videos/{camera}/chunk_index': [0] * rows, f'videos/{camera}/file_index': [0] * rows,
+                  f'videos/{camera}/from_timestamp': [k * frames / fps for k in range(rows)],
+                  f'videos/{camera}/to_timestamp': [(k + 1) * frames / fps for k in range(rows)], **stats}
+                 ).to_parquet(upload / 'meta' / 'episodes' / 'chunk-000' / 'file-000.parquet')
+    read, after = formats.read_episode, []
+
+    def measured(*args, **kwargs):
+        ctx = read(*args, **kwargs)
+        after.append(_anon_mb())
+        return ctx
+    monkeypatch.setattr(formats, 'read_episode', measured)
+    report = formats.convert(upload, 'teleop_arms', tmp_path / 'out', 'memory', 5.5)
+    assert len(report['episodes']) >= 8 and not report['failed'], report
+    grown = after[-1] - after[0]
+    assert grown < 15, f'the converting process grew {grown:.0f}MB over {len(after) - 1} episodes: {after}'

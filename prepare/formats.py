@@ -136,6 +136,7 @@ import collections
 import dataclasses
 import json
 import os
+import pickle
 import re
 import unicodedata
 import sys
@@ -7448,6 +7449,11 @@ def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, an
 
 
 _PACKED_OWNERSHIP_LOCK = threading.RLock()
+# {id(root): (root, its packed groups, its ownership maps)} for the last few dataset roots read, newest last. The maps
+# live here and not on root, so reading an episode leaves the item it was given unchanged and a child reader passes no
+# copy of the shared root back (read_episode). Each entry holds its root, so no id is reused while it is kept.
+_PACKED_STATE: collections.OrderedDict = collections.OrderedDict()
+_PACKED_STATE_KEPT = 4
 
 
 def packed_cfr_clock(facts: dict, fps: float) -> bool:
@@ -7480,14 +7486,18 @@ def canonical_packed_row(root: dict, row: dict, fps: float | None) -> tuple[dict
 def _canonical_packed_row(root, row, fps):
     import av
     from collections import Counter
-    cache = root.setdefault('_packed_ownership', {})
-    if '_packed_groups' not in root:
+    state = _PACKED_STATE.get(id(root))
+    if state is None or state[0] is not root:
         groups = {}
         for episode in root['episodes']:
             for camera, source in episode.get('videos', {}).items():
                 if isinstance(source, tuple):
                     groups.setdefault((Path(source[0]), camera), []).append((episode, source))
-        root['_packed_groups'] = groups
+        state = _PACKED_STATE[id(root)] = (root, groups, {})
+        while len(_PACKED_STATE) > _PACKED_STATE_KEPT:
+            _PACKED_STATE.popitem(last=False)
+    _PACKED_STATE.move_to_end(id(root))
+    _, packed_groups, cache = state
     proven = {}
     for camera, source in row['videos'].items():
         if not isinstance(source, tuple):
@@ -7501,7 +7511,7 @@ def _canonical_packed_row(root, row, fps):
             if key not in cache:
                 facts = _packed_video_probe(str(path.resolve()), version)
                 owned = {}
-                entries = sorted(root['_packed_groups'].get((path, camera), []), key=lambda entry: entry[1][1])
+                entries = sorted(packed_groups.get((path, camera), []), key=lambda entry: entry[1][1])
                 dense = packed_cfr_clock(facts, fps)
                 shared_zero = (bool(entries) and bool(len(facts['pts'])) and facts['pts'][0] == 0
                                and entries[0][1][1] == 0)
@@ -10370,6 +10380,30 @@ def convert_item_left_unread(it: dict, rig: str, out: Path, dataset: str, scope:
     return ctx, after, list(LEFT_UNREAD)
 
 
+def _pickled(value) -> bytes | None:
+    try:
+        return pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:  # noqa: BLE001 - a value that does not pickle is never taken as unchanged
+        return None
+
+
+def item_changes(read, it: dict, *args):
+    """read(it, *args) (convert_item or convert_item_left_unread), with the item it returns replaced by what the read
+    changed of it: ({key: value} for each key it added or replaced, [keys it removed]). A value the read left as it
+    was is not passed back, so the caller keeps its own object: the items of one upload share their dataset's root
+    (every episode's metadata row), and a copy of it passed back from the child reader of every episode stayed on that
+    episode's item, which grew a convert of lerobot/berkeley_autolab_ur5 by about 24MB per episode."""
+    before = {key: _pickled(value) for key, value in it.items()}
+    result = read(it, *args)
+    after = result[1]
+    changed = {}
+    for key, value in after.items():
+        was = before.get(key)
+        if was is None or _pickled(value) != was:
+            changed[key] = value
+    return (result[0], (changed, [key for key in before if key not in after]), *result[2:])
+
+
 def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> dict:
     """convert_item in a child process (prepare.isolation). A native reader (HDF5's C library, a video or
     decompression codec) can loop forever or crash on damaged bytes, and no Python boundary stops either. A read that
@@ -10385,7 +10419,8 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
     sources = current_sources()
     before = {p.name for p in out.iterdir()}
     try:
-        ctx, after = run_isolated(with_hdf5_sources, sources, convert_item, it, rig, out, dataset, scope, watch=out)
+        ctx, after = run_isolated(with_hdf5_sources, sources, item_changes, convert_item, it, rig, out, dataset, scope,
+                                  watch=out)
         stopped = None
     except ReaderStopped as error:
         stopped = error
@@ -10393,8 +10428,8 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
         for name in {p.name for p in out.iterdir()} - before:
             shutil.rmtree(out / name, ignore_errors=True)
         try:
-            ctx, after, left = run_isolated(with_hdf5_sources, sources, convert_item_left_unread, it, rig, out,
-                                            dataset, scope, watch=out, mode='cameras')
+            ctx, after, left = run_isolated(with_hdf5_sources, sources, item_changes, convert_item_left_unread, it,
+                                            rig, out, dataset, scope, watch=out, mode='cameras')
         except ReaderStopped as again:
             raise ReaderStopped(f"its reader {stopped}, and read again with its cameras alone it {again}") from again
         ctx['read_cameras_only'] = {'why': f"its reader {stopped}", 'left_unread': left}
@@ -10402,9 +10437,10 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
                   "with its cameras alone, " + (f"which left unread {_and_words(left)}." if left else
                                                 "which left nothing else of it unread."))
         write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
-    if after is not it:
-        it.clear()
-        it.update(after)
+    changed, removed = after
+    for key in removed:
+        it.pop(key, None)
+    it.update(changed)
     return ctx
 
 
