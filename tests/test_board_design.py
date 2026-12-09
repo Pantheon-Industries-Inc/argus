@@ -9,6 +9,9 @@ episode is fully drawn), then measures the page inside its frame:
   (20px tall, 4px corners, 12px Geist) or the status pill (22px tall, fully round, 12px Geist), and nothing else;
 - times: a time on the page (0.0s, 3.1s) is set in Geist with tabular figures, never in Geist Mono, which is kept for
   code and ids;
+- labels: the mono face sits only on identifiers a customer reads or copies (code, the board's key, the raw episode
+  id, field and stream names), and no label is drawn in capitals, small capitals or tracked out as an eyebrow, both in
+  the stylesheet and as the page draws it;
 - cameras: at every width the second camera of the grid stands right under the main one (the grid's 2px gap), with
   no caption or band between them;
 - words: the customer view never shows a label that names our internals ("Frame grids shown to the model",
@@ -21,15 +24,17 @@ episode is fully drawn), then measures the page inside its frame:
 - embedded: in a host page that sizes its frame to the height the board posts (as Data Review's job page does), the
   board in a 992px frame has no scroll of its own, the frame is as tall as the board, and its video stays no taller
   than the host's window.
-Without Chrome or ffmpeg the test is skipped."""
+Without Chrome or ffmpeg the rendered checks are skipped, and the stylesheet check always runs."""
 from __future__ import annotations
 
 import html
 import json
 import platform
+import re
 import tempfile
 import time
 import urllib.parse
+from pathlib import Path
 
 import pytest
 
@@ -132,6 +137,12 @@ MEASURE = r"""
   const monoTimes = [...doc.querySelectorAll('body *')].filter(el => ownText(el) && shown(el)
     && /^\d+(\.\d+)?s$/.test(el.textContent.trim()) && /mono/i.test(win.getComputedStyle(el).fontFamily.split(',')[0]))
     .map(el => `${path(el)} ${JSON.stringify(el.textContent.trim())}`);
+  // a label set in capitals or small capitals, or tracked out as an eyebrow, as the page draws it
+  const caps = [...doc.querySelectorAll('body *')].filter(el => ownText(el) && shown(el)).filter(el => {
+    const s = win.getComputedStyle(el);
+    return s.textTransform === 'uppercase' || s.fontVariantCaps !== 'normal'
+      || parseFloat(s.letterSpacing) > 0.011 * parseFloat(s.fontSize);
+  }).map(el => `${path(el)} ${JSON.stringify(el.textContent.trim().slice(0, 24))}`);
   // the space between the main camera's video and the next camera's in the grid
   const grid = doc.querySelector('.cam-row.cam-grid');
   const vids = grid ? [...grid.querySelectorAll(':scope > .cam-cell')].filter(shown).map(c => c.querySelector('video'))
@@ -150,7 +161,7 @@ MEASURE = r"""
         || !c.checkVisibility({contentVisibilityAuto: true})).map(c => c.dataset.file) : [];
   // a card wholly outside the frame's view, where a card Chrome may skip would be skipped
   const below = cards.filter(c => c.getBoundingClientRect().top > win.innerHeight).length;
-  return JSON.stringify({small, chips: [...chips.entries()], internal, cards: cards.length, unpainted, below, monoTimes,
+  return JSON.stringify({small, chips: [...chips.entries()], internal, cards: cards.length, unpainted, below, monoTimes, caps,
     camGap});
 })()
 """
@@ -265,6 +276,36 @@ def test_every_episode_card_is_painted(measured):
 def test_times_are_not_monospace(measured):
     measured = measured[0]
     bad = [f"{where}: {t}" for where, m in measured for t in m["monoTimes"]]
+    assert not bad, "\n".join(bad)
+
+
+# the selectors that may set the mono face: identifiers a customer reads or copies, never a heading, a group title or
+# a label written in words
+IDENTIFIERS = {"code", ".mono", ".ph-board", "#current-ep-raw", ".dictionary-name", "#current-ep-reader .rn-i",
+               ".pub-list .pub-kv .pub-k"}
+
+
+def test_mono_only_on_identifiers_and_no_capital_labels():
+    page = (Path(__file__).resolve().parents[1] / "board" / "index.html").read_text()
+    css = re.sub(r"/\*.*?\*/", "", page[page.index("<style"):page.index("</style>")], flags=re.S)
+    bad = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        sel = sel.strip()
+        sels = {x.strip() for x in sel.split(",")}
+        if re.search(r"var\(--mono\)|monospace", body) and not sel.endswith(":root") and not sels <= IDENTIFIERS:
+            bad.append(f"the mono face on {sel!r}, which is not an identifier")
+        # a sentence's first capital (::first-letter) is sentence case, not a capitals label
+        if re.search(r"uppercase|small-caps", body) and not sel.endswith("::first-letter"):
+            bad.append(f"capitals on {sel!r}")
+        for v in re.findall(r"letter-spacing:\s*([\d.]+)em", body):
+            if float(v) > 0.01:
+                bad.append(f"{sel!r} tracked out by {v}em as an eyebrow")
+    assert not bad, "\n".join(bad)
+
+
+def test_no_label_drawn_in_capitals(measured):
+    measured = measured[0]
+    bad = [f"{where}: {c}" for where, m in measured for c in m["caps"]]
     assert not bad, "\n".join(bad)
 
 

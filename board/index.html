@@ -103,7 +103,7 @@ code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 /* its label and the episode's name hold their two lines before the episode is drawn */
 .ep-head-name { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 38px; }
 .ep-head-k { font: 500 12px/1 var(--sans); color: var(--fg-3); }
-#current-ep { font: 600 16px/1.25 var(--mono); color: var(--fg); overflow-wrap: anywhere; }
+#current-ep { font: 600 16px/1.25 var(--sans); font-variant-numeric: tabular-nums; color: var(--fg); overflow-wrap: anywhere; }
 #current-ep-raw { font: 500 12px/1.3 var(--mono); color: var(--fg-3); overflow-wrap: anywhere; }
 #current-ep-raw:empty { display: none; }
 /* where the footage comes from: the dataset, its publisher and its license, linked (the licenses ask for it) */
@@ -543,7 +543,7 @@ aside.rail {
   border-color: rgba(36,36,31,0.40);
 }
 .ep-card .id {
-  font-family: var(--mono); font-size: 12px;
+  font-family: var(--sans); font-size: 12px; font-variant-numeric: tabular-nums;
   color: var(--fg-faint); margin-bottom: 5px;
   overflow-wrap: anywhere;
 }
@@ -558,7 +558,7 @@ aside.rail {
 .ep-card .row > * { white-space: nowrap; flex: none; }
 .ep-card .row .outcome-tag {
   padding: 1px 8px; border-radius: var(--r-pill);
-  border: 1px solid transparent; font-weight: 700; letter-spacing: 0.02em;
+  border: 1px solid transparent; font-weight: 700;
   text-transform: lowercase;
 }
 .ep-card .row .outcome-tag.success { color: var(--success); background: rgba(78,194,127,0.14);
@@ -573,8 +573,7 @@ aside.rail {
 .ep-card .row .outcome-tag.none { color: var(--fg-3); background: rgba(28,28,26,0.050); border-color: var(--border); }
 /* data-issue chip in the rail preview, sits to the right of the outcome tag */
 .ep-card .row .issue-tag {
-  padding: 1px 8px; border-radius: var(--r-pill); font-weight: 700;
-  letter-spacing: 0.02em; display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 8px; border-radius: var(--r-pill); font-weight: 700; display: inline-flex; align-items: center; gap: 4px;
   border: 1px solid transparent;
 }
 .ep-card .row .issue-tag.high { color: var(--danger); background: rgba(179,38,60,0.16);
@@ -809,7 +808,7 @@ aside.left .cam-row-grippers .top-hud-scene .top-hud-in { flex-direction: column
 .ego-status .es-pov, .ego-status .es-hand {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 4px 10px; border-radius: var(--r-pill);
-  font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  font-size: 12px; font-weight: 700;
 }
 .ego-status .es-pov {
   background: rgba(20, 22, 18, 0.82); border: 1px solid rgba(255,255,255,0.3); color: #e6e8df; white-space: nowrap;
@@ -885,7 +884,7 @@ section.right { overflow-y: auto; padding: 22px 28px; }
   display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 12px;
 }
 .prompt-banner .gg-badge {
-  flex: none; font-size: 12px; font-weight: 700; letter-spacing: 0.03em;
+  flex: none; font-size: 12px; font-weight: 700;
   color: var(--bg); background: var(--fg-2);
   padding: 2px 7px; border-radius: 999px; line-height: 1.5;
 }
@@ -897,7 +896,7 @@ section.right { overflow-y: auto; padding: 22px 28px; }
   padding-top: 10px; border-top: 1px dashed var(--border);
 }
 .prompt-banner .gr-badge {
-  flex: none; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+  flex: none; font-size: 12px; font-weight: 600;
   color: var(--fg-3); padding-top: 1px;
 }
 .prompt-banner .gr-text { font-size: 14px; line-height: 1.5; color: var(--fg-2); }
@@ -930,7 +929,7 @@ section.right { overflow-y: auto; padding: 22px 28px; }
 /* lanes under the timeline share its box, so their time scale lines up with it exactly */
 .lane { margin: 6px 0 0; }
 .timeline + .lane { margin-top: 22px; }   /* clear the timeline's tick labels, which hang 16px below it */
-.lane-title { font: 600 12px/1.3 var(--sans); letter-spacing: .04em; color: var(--fg-3); margin: 0 0 3px;
+.lane-title { font: 600 12px/1.3 var(--sans); color: var(--fg-3); margin: 0 0 3px;
   display: flex; gap: 8px; align-items: baseline; min-width: 0; font-variant-numeric: tabular-nums; }
 .lane-now { font: 500 12px/1.3 var(--sans); letter-spacing: 0; color: var(--fg); overflow-wrap: anywhere; }
 .lane-sum { font: 500 12px/1.3 var(--sans); letter-spacing: 0; color: var(--fg-2); font-variant-numeric: tabular-nums; }
@@ -1032,7 +1031,7 @@ aside.left .cam-row .cam-cell.cam-wrist.cam-tactile video { max-height: 150px; o
 .gf-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .gf-phase { display: inline-block; padding: 4px 8px; border: 1px solid rgba(255,255,255,.4);
   border-radius: 4px; background: rgba(255,255,255,.12); color: #fff;
-  font-size: 12px; line-height: 1; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  font-size: 12px; line-height: 1; font-weight: 600; }
 .gf-phase.is-now { background: #dceaf1; border-color: #dceaf1; color: #18232d; }
 .gf-confidence { font-size: 12px; color: rgba(255,255,255,.7); }
 .gf-time { font-size: 12px; color: rgba(255,255,255,.85); }
@@ -1161,7 +1160,7 @@ aside.left .grip-strip .sensor-overlay { position: static; order: 2; max-width: 
 /* every line of a card wraps inside its slot; nothing is clamped, cut with an ellipsis or kept for a hover */
 .cam-cell .ov-dock .ro-row { line-height: 16px; }
 .cam-cell .ov-dock .ro-badge { padding: 0 7px; font-size: 12px; line-height: 14px; }
-.cam-cell .ov-dock .st-badge { font-size: 12px; line-height: 16px; letter-spacing: .03em; }
+.cam-cell .ov-dock .st-badge { font-size: 12px; line-height: 16px; }
 .cam-cell .ov-dock .st-obj { font-size: 12px; line-height: 16px; }
 .cam-cell .ov-dock .st-fromto { margin: 0; font-size: 12px; line-height: 1.3; }
 .cam-cell .ov-dock .gf-meta { line-height: 16px; }
@@ -1396,14 +1395,14 @@ h4.subsection .count { margin-left: 6px; font: 500 12px/1 var(--sans); color: va
 .pub-list .pub-row.now { background: rgba(69,129,142,0.14); }
 .pub-list .pub-t { font-family: var(--sans); font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .pub-list .pub-ep { font-size: 14px; line-height: 1.6; margin-top: 4px; }
-.pub-list .pub-k { color: var(--fg-3); font-family: var(--mono); font-size: 12px; margin-right: 6px; }
+.pub-list .pub-k { color: var(--fg-3); font-family: var(--sans); font-size: 12px; margin-right: 6px; }
 .pub-list .pub-group + .pub-group, .pub-list .pub-row + .pub-group, .pub-list .pub-ep + .pub-group,
 .pub-list .pub-fold:not(:first-child) { margin-top: 12px; }
-.pub-list .pub-gt { font-family: var(--mono); font-size: 12px; color: var(--fg-3); margin: 0 0 4px; overflow-wrap: anywhere; }
+.pub-list .pub-gt { font-family: var(--sans); font-weight: 500; font-size: 12px; color: var(--fg-3); margin: 0 0 4px; overflow-wrap: anywhere; }
 .pub-list .pub-group { display: grid; grid-template-columns: fit-content(42%) 1fr; column-gap: 10px; }
 .pub-list .pub-gt { grid-column: 1 / -1; }
 .pub-list .pub-kv { display: contents; font-size: 14px; line-height: 1.4; }
-.pub-list .pub-kv .pub-k { min-width: 100px; margin: 0; padding: 4px 0 4px 6px; line-height: 1.6; overflow-wrap: anywhere; }
+.pub-list .pub-kv .pub-k { font-family: var(--mono); min-width: 100px; margin: 0; padding: 4px 0 4px 6px; line-height: 1.6; overflow-wrap: anywhere; }
 .pub-list .pub-v { padding: 4px 6px 4px 0; font-size: 14px; overflow-wrap: anywhere; }
 /* the notes as a tree: a heading is the part of a path that differs from the one before it, indented by its depth (at
    most four steps, so a deep path never pushes its values off the page), and a note sits one step in from it */
@@ -1605,7 +1604,7 @@ h3.section .count {
 .task-pred { font-size: 12px; color: var(--fg-2); line-height: 1.45; margin-top: 4px; }
 .task-note { font-size: 12px; color: var(--fg-3); font-style: italic; line-height: 1.4; margin-top: 3px; }
 .task-row .outcome {
-  font-size: 12px; font-family: var(--sans); font-weight: 700; letter-spacing: 0.02em;
+  font-size: 12px; font-family: var(--sans); font-weight: 700;
   padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid transparent; font-variant-numeric: tabular-nums; }
 .task-row .outcome.success { color: var(--success); background: rgba(78,194,127,0.12);
   border-color: rgba(78,194,127,0.22); }
@@ -1672,7 +1671,7 @@ h3.section .count {
 .feed .ev .who { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
 .feed .ev .arm {
   font-family: var(--sans); font-size: 12px; font-weight: 600;
-  color: var(--fg-faint); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+  color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .feed .ev .arm.left  { color: var(--arm-left); }
 .feed .ev .arm.right { color: var(--arm-right); }
 .feed .ev .arm.both  { color: var(--fg-2); }
@@ -1693,7 +1692,7 @@ h3.section .count {
    width, top-aligned with the time */
 .feed .ev .outcome, .feed .ev .contrib {
   font-size: 12px; font-family: var(--sans);
-  font-weight: 600; letter-spacing: 0.02em;
+  font-weight: 600;
   padding: 3px 0; border-radius: var(--r-pill);
   text-align: center; white-space: nowrap;
   border: 1px solid transparent; font-variant-numeric: tabular-nums; }
@@ -1727,7 +1726,7 @@ h3.section .count {
 }
 .feed .ev.keyrow .ke-badge {
   flex: 0 0 auto;
-  font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  font-family: var(--sans); font-size: 12px; font-weight: 700;
   color: var(--fg-2); background: rgba(28,28,26,0.07);
   padding: 2px 8px; border-radius: var(--r-pill); border: 1px solid var(--border);
   white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1883,7 +1882,7 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
   transition: opacity 150ms ease, transform 150ms ease; pointer-events: none;
 }
 .state-toast.active { opacity: 1; transform: translateY(0); }
-.state-toast .st-badge { font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
+.state-toast .st-badge { font-family: var(--sans); font-size: 12px; font-weight: 700;
   color: #d9dcd2; font-variant-numeric: tabular-nums; }
 .state-toast .st-obj { font-size: 12px; font-weight: 700; color: #fff; margin-top: 2px; }
 .state-toast .st-fromto { font-size: 12px; color: rgba(255,255,255,0.85); margin-top: 1px; }
@@ -1923,7 +1922,7 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
 .recovery-overlay .ro-row { margin-bottom: 5px; display: flex; align-items: center; gap: 8px; }
 .recovery-overlay .ro-badge {
   display: inline-block;
-  font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  font-family: var(--sans); font-size: 12px; font-weight: 700;
   color: #bcc2e0; background: rgba(163,174,224,0.20);
   padding: 2px 9px; border-radius: var(--r-pill); border: 1px solid rgba(163,174,224,0.4); font-variant-numeric: tabular-nums; }
 .recovery-overlay .ro-badge.failed { color: #e58c9a; background: rgba(229,140,154,0.18);
@@ -1943,7 +1942,7 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
 .video-overlay .vo-goal { display: block; margin-bottom: 6px; }
 .video-overlay .vo-goal-badge {
   display: inline-block;
-  font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  font-family: var(--sans); font-size: 12px; font-weight: 700;
   color: #7fd9a4; background: rgba(78,194,127,0.20);
   padding: 2px 9px; border-radius: var(--r-pill); border: 1px solid rgba(78,194,127,0.45); font-variant-numeric: tabular-nums; }
 
@@ -2001,7 +2000,7 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
 .video-overlay .vo-key { display: block; margin-bottom: 6px; }
 .video-overlay .vo-key-badge {
   display: inline-block; margin-right: 8px; vertical-align: 1px;
-  font-family: var(--sans); font-size: 12px; font-weight: 700; letter-spacing: 0.02em;
+  font-family: var(--sans); font-size: 12px; font-weight: 700;
   color: #eef0e9; background: rgba(238,240,233,0.14);
   padding: 2px 9px; border-radius: var(--r-pill); border: 1px solid rgba(238,240,233,0.32); font-variant-numeric: tabular-nums; }
 .video-overlay .vo-key-label { font-size: 12px; font-weight: 600; color: #f3f2ec; }
@@ -2159,7 +2158,7 @@ main.src-fade #left-col > :not(.video-wrap), main.src-fade #right-col { opacity:
 /* a labeller that did not label the open episode opens another one: its footage and header ease too */
 main.src-fade.ep-fade #left-col > .video-wrap, main.src-fade.ep-fade .ep-head { opacity: 0; }
 /* whose labels the subtitle on the footage shows, while it shows a comparison */
-.video-overlay .vo-src { display: block; margin-bottom: 5px; font: 600 12px/1.2 var(--sans); letter-spacing: .02em;
+.video-overlay .vo-src { display: block; margin-bottom: 5px; font: 600 12px/1.2 var(--sans);
   color: rgba(255,255,255,0.78); }
 /* a response that did not parse, was cut off or never came */
 .cmp-fail { background: var(--raised); border: 1px solid var(--border-strong); border-radius: var(--r-md);
@@ -2466,7 +2465,7 @@ h4.subsection { margin: 24px 0 8px; font-size: 14px; font-weight: 600; color: va
 /* the episode's header: its name, and the episode's downloads beside it */
 .ep-head { padding: 16px 16px 16px; margin-bottom: 16px; gap: 16px; }
 .ep-head-k { font: 500 12px/1 var(--sans); color: var(--fg-3); }
-#current-ep { font: 600 18px/1.3 var(--mono); }
+#current-ep { font: 600 18px/1.3 var(--sans); }
 .ep-head-acts { gap: 8px; }
 
 /* ---------- the player ----------
