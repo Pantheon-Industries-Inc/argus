@@ -883,7 +883,7 @@ def test_the_note_on_an_unnamed_joint_positions_array_says_its_name_makes_every_
         assert ctx["state_kind"] == "none"
         assert ctx["state_note"] == (
             f"Labelled from the video: the array's name says every value is a joint, so its {dims} values are {dims} "
-            "joints and no gripper, and our checks read six joints and a gripper per arm. The recorded state is the "
+            "joints and no gripper, and our checks read named joints and then a gripper per arm. The recorded state is the "
             "HDF5 array robot_state/joint_positions."), ctx["state_note"]
         assert "value names" not in ctx["state_note"] and "joint 1" not in json.dumps(ctx)
 

@@ -443,6 +443,14 @@ def state_kind(ep: dict) -> str:
     return k
 
 
+def arm_width(ep: dict) -> int:
+    """The values per arm or gripper of the episode's state: seven (six joints or a 6D pose, then the gripper), or the
+    joints and gripper of an arm of another number of joints, as its state contract records them
+    (prepare/formats.py state_arm_width). The gripper is always the arm's last value."""
+    from prepare.formats import state_arm_width
+    return state_arm_width(ep["context"])
+
+
 def state_span(ep: dict) -> tuple[int, int]:
     """The anchor frames [a, b) the recorded state covers: all of them, or context.json state_span when the state was
     moved onto another camera's frames and covers only part of them (board/clips.py reanchor, which leaves no value
@@ -487,7 +495,8 @@ def plan(ep: dict) -> dict:
                                                context=ep['context'])
     if kind != "none" and checks["camera_windows_match_state"]:
         spans = [(x + sa, y + sa) for x, y in ms.still_spans(ep["state"][sa:sb], fps=fps, kind=kind,
-                                                            grip_range=ms.gripper_full_range(ep["context"]))]
+                                                            grip_range=ms.gripper_full_range(ep["context"]),
+                                                            width=arm_width(ep))]
         n = T
     else:
         # video only, or a dataset defect (the anchor's frames are not the state's rows): label the video as shipped
@@ -542,9 +551,10 @@ def contact_instants(ep: dict, pl: dict) -> list[int]:
         return []
     ks = pl["ks"]
     st = np.asarray(ep["state"][:pl["n"]], dtype=np.float64)
+    w = arm_width(ep)
     cands = []
-    for g in range(st.shape[1] // 7):
-        v = st[:, 7 * g + 6]
+    for g in range(st.shape[1] // w):
+        v = st[:, w * g + w - 1]
         rng = float(np.nanmax(v) - np.nanmin(v)) if np.isfinite(v).any() else 0.0
         if not rng > 1e-6:
             continue
@@ -577,8 +587,9 @@ def contact_views(ep: dict, pl: dict) -> list[tuple[int, list[str]]]:
         i = ks.index(k)
         a = ks[i - 1] if i > 0 else k
         who = []
-        for g in range(st.shape[1] // 7):
-            v = st[:, 7 * g + 6]
+        w = arm_width(ep)
+        for g in range(st.shape[1] // w):
+            v = st[:, w * g + w - 1]
             rng = float(np.nanmax(v) - np.nanmin(v))
             if rng > 1e-6 and abs(float(v[k] - v[a])) / rng >= CONTACT_MIN_CHANGE:
                 who.append(g)
@@ -599,7 +610,7 @@ def actors(ep: dict) -> list[str]:
         mounted = [v for v in views(ep) if v in MOUNTED]
         return [mounted[0]] if len(mounted) == 1 else ["left", "right"]
     ctx = ep["context"]
-    count = ep["state"].shape[1] // 7
+    count = ep["state"].shape[1] // arm_width(ep)
     identities = ctx.get("state_identities")
     noun = "gripper" if rig(ep) == "handheld_gripper" else "arm"
     if isinstance(identities, list) and len(identities) == count and all(isinstance(i, dict) for i in identities):
@@ -2190,7 +2201,7 @@ def _motion_table(ep: dict, pl: dict) -> str:
                  "AND the recorded turn is near 0 deg (the pose stopped updating); a recorded single-frame "
                  "step of several cm with no jump in the view at that moment")
     else:
-        for r in ms.recorded_joint_motion(st, ks, names):
+        for r in ms.recorded_joint_motion(st, ks, names, width=arm_width(ep)):
             parts = [f"{a} untracked" if g.get("untracked") else
                      f"{a} {g['max_deg']:.1f}, {g['max_step_deg']:.1f}, {g['grip_a']:.2f}>{g['grip_b']:.2f}"
                      for a, g in r["arms"].items()]
@@ -2244,14 +2255,15 @@ def map_change_frames(ep: dict, n: int | None = None) -> np.ndarray:
     broken value inside one map changes no map, so neither is one. Positions in two maps cannot be compared, so such a
     frame is neither motion nor a disagreement with the video."""
     st = np.asarray(ep["state"][:n] if n is not None else ep["state"], dtype=np.float64)
-    groups = st.shape[1] // 7 if st.ndim == 2 else 0
+    w = arm_width(ep)
+    groups = st.shape[1] // w if st.ndim == 2 else 0
     out = np.zeros((len(st), groups), dtype=bool)
     for g, name in enumerate((ep["context"].get("state_maps") or [])[:groups]):
         sig = ep.get("signals", {}).get(name) if name else None
         if sig is None:
             continue
         m = np.asarray(sig, dtype=np.float64).reshape(len(sig), -1)[:, 0]
-        blank = ~np.isfinite(st[:, 7 * g:7 * g + 6]).all(axis=1) & np.isfinite(st[:, 7 * g + 6])
+        blank = ~np.isfinite(st[:, w * g:w * g + w - 1]).all(axis=1) & np.isfinite(st[:, w * g + w - 1])
         edges = np.flatnonzero(np.diff(np.r_[0, blank.astype(np.int8), 0]))
         for i, j in zip(edges[::2], edges[1::2]):
             seen = m[i - 1:j] if 0 < i and j <= len(m) else np.array([])
@@ -2278,8 +2290,9 @@ def untracked_spans(ep: dict, pl: dict) -> list[tuple[int, int, int]]:
     sa, sb = pl.get("state_span") or (0, len(st))
     moved = map_change_frames(ep, pl["n"])
     out = []
-    for g in range(st.shape[1] // 7 if st.ndim == 2 else 0):
-        miss = ~np.isfinite(st[sa:sb, 7 * g:7 * g + 7]).all(axis=1) & ~moved[sa:sb, g]
+    w = arm_width(ep)
+    for g in range(st.shape[1] // w if st.ndim == 2 else 0):
+        miss = ~np.isfinite(st[sa:sb, w * g:w * g + w]).all(axis=1) & ~moved[sa:sb, g]
         edges = np.flatnonzero(np.diff(np.r_[0, miss.astype(np.int8), 0]))
         out += [(g, sa + int(i), sa + int(j) - 1) for i, j in zip(edges[::2], edges[1::2])]
     return out

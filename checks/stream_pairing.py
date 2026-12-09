@@ -104,7 +104,8 @@ def actor_speed(ep: dict, g: int) -> np.ndarray:
     s = np.asarray(ep["state"], dtype=np.float64)
     o = 7 * g
     if me.state_kind(ep) == "joints":
-        return np.degrees(np.abs(np.diff(s[:, o:o + 6], axis=0)).sum(axis=1))
+        w = me.arm_width(ep)
+        return np.degrees(np.abs(np.diff(s[:, w * g:w * g + w - 1], axis=0)).sum(axis=1))
     tr = np.linalg.norm(np.diff(s[:, o:o + 3], axis=0), axis=1) * 100
     R = ms._rot_zyx(s[:, o + 3:o + 6])
     c = (np.einsum("tij,tij->t", R[:-1], R[1:]) - 1) / 2
@@ -212,7 +213,8 @@ def _steps(ep: dict, g: int) -> tuple[np.ndarray, np.ndarray]:
     s = np.asarray(ep["state"], dtype=np.float64)
     o = 7 * g
     if me.state_kind(ep) == "joints":
-        raw = np.degrees(np.abs(np.diff(s[:, o:o + 6], axis=0)).max(axis=1))
+        w = me.arm_width(ep)
+        raw = np.degrees(np.abs(np.diff(s[:, w * g:w * g + w - 1], axis=0)).max(axis=1))
     else:
         raw = np.linalg.norm(np.diff(s[:, o:o + 3], axis=0), axis=1) * 100
     ts = np.array([me.frame_time(ep, k) for k in range(len(s))], dtype=np.float64)
@@ -327,8 +329,9 @@ def grippers(ep_dir: Path) -> dict | None:
     a, b = me.state_span(ep)                # the frames the state covers
     s = np.asarray(ep["state"], dtype=np.float64)[a:b]
     out, unread = {}, []
+    w = me.arm_width(ep)
     for g, name in enumerate(me.actors(ep)):
-        v = s[:, 7 * g + 6]
+        v = s[:, w * g + w - 1]
         why = too_few(v, f"The recorded {name} gripper")
         if why:
             out[name] = {"not_assessed": why}
