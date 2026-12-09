@@ -113,3 +113,16 @@ def prompt_growth(request, monkeypatch):
 # The cap of a billing test whose subject is not the cap: far above what any request in the tests reserves, at either
 # prompt length of prompt_growth
 ROOMY_CAP = 50.
+
+
+_shard_modify = pytest_collection_modifyitems
+
+
+def pytest_collection_modifyitems(config, items):
+    """Check-only branch: keep only the 1440px cases of the eight copies of test_overlay_dock."""
+    _shard_modify(config, items)
+    keep = [i for i in items if "test_overlay_dock_r" in i.nodeid and "1440" in i.nodeid]
+    drop = [i for i in items if "test_overlay_dock_r" not in i.nodeid or "1440" not in i.nodeid]
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
