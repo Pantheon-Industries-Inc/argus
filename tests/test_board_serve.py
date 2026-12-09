@@ -265,7 +265,7 @@ def _get(url: str, headers: dict | None = None, data: bytes | None = None):
 def test_server_endpoints(server):
     code, _, body = _get(server + "/")
     page = body.decode()
-    assert code == 200 and "<h1>Data Dashboard</h1>" in page and "trial &lt;one&gt;" in page
+    assert code == 200 and "<h1>Argus by Pantheon</h1>" in page and "trial &lt;one&gt;" in page
     assert '"compare":false' in page           # no comparisons on this board, so the page never asks for them
     code, _, body = _get(server + "/api/episodes")
     assert code == 200 and len(json.loads(body)) == 3

@@ -11,7 +11,7 @@ const stubs = 'const buildPhrase = e => esc(e.verb_class || ""); const armLabel 
   + 'const tagName = (c) => String(c || "").replace(/_/g, " ");'
   + 'const famName = s => ({"gripper-flat": "Recorded gripper opening never changes"})[s] || s;'
   + 'const OUR_CHECKS = [["gripper_channels", "flagged", "gripper-flat"]];';
-const T = new Function(stubs + piece('esc') + piece('fmtT') + piece('contribText') + piece('contribClass') + piece('untimedRows') + piece('foundWords')
+const T = new Function(stubs + piece('esc') + piece('fmtT') + piece('contribText') + piece('contribWords') + piece('contribClass') + piece('untimedRows') + piece('foundWords')
   + piece('setAsideHtml')
   + 'return {untimedRows, setAsideHtml};')();
 
