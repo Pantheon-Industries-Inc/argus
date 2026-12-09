@@ -319,6 +319,11 @@ body.lb-swap #ep-list, body.lb-swap .issue-filter, body.lb-swap .coverage .cv-nu
 .kp-note.gap-fold { margin-top: 7px; }
 .kp-note.gap-fold.off { margin-top: 0; }
 .kp-note.gap-fold .kp-note-in { padding-top: 0; }
+/* a folded note is gone from the page's text and from screen readers too (a robot-only board never reads the hand
+   model's licence): visibility turns off once the fold has run, and on at once when the note opens */
+.kp-note { transition: grid-template-rows 220ms ease, opacity 200ms ease, margin 220ms ease, visibility 0s; }
+.kp-note.off { visibility: hidden;
+  transition: grid-template-rows 220ms ease, opacity 200ms ease, margin 220ms ease, visibility 0s 220ms; }
 #kp-dl[hidden] { display: none; }
 
 /* ---------- main grid ---------- */
