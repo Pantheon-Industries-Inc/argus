@@ -84,7 +84,8 @@ code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .ep-head { position: sticky; top: -16px; z-index: 5; margin: -16px -16px 14px; padding: 14px 16px 12px;
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
   background: var(--surface); border-bottom: 1px solid var(--border); }
-.ep-head-name { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* its label and the episode's name hold their two lines before the episode is drawn */
+.ep-head-name { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 38px; }
 .ep-head-k { font: 500 10.5px/1 var(--sans); color: var(--fg-3); }
 #current-ep { font: 600 17px/1.25 var(--mono); color: var(--fg); overflow-wrap: anywhere; }
 #current-ep-raw { font: 500 10.5px/1.3 var(--mono); color: var(--fg-3); overflow-wrap: anywhere; }
@@ -225,7 +226,10 @@ code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
    search and its issue filter, then the list, and under it the list's downloads. Every control is the same height, border and
    type, a small plain label names a control only where its own text does not, and teal marks what is chosen. */
 .rail-k { display: block; margin: 0 0 6px; font: 500 12px/1.3 var(--sans); color: var(--fg-3); }
-.rail-ds { flex: 0 0 auto; margin: 0 0 12px; }
+/* the dataset's name and its count line hold their two lines before the list arrives, so the search box under them
+   never moves (a name the page heading already gives is hidden, and its line with it) */
+.rail-ds { flex: 0 0 auto; margin: 0 0 12px; min-height: calc(15px * 1.25 + 3px + 11.5px * 1.3); }
+.duplicate-dataset-heading .rail-ds { min-height: 0; }
 .rd-name { display: block; font: 600 15px/1.25 var(--sans); color: var(--fg); letter-spacing: -0.005em;
   overflow-wrap: anywhere; }
 .rd-sub { display: block; margin-top: 3px; font: 500 11.5px/1.3 var(--mono); color: var(--fg-3);
@@ -371,6 +375,9 @@ aside.rail {
 .ep-search .es-clear:hover { background: rgba(255,255,255,0.22); }
 .rail-empty .es-jump { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .issue-filter:empty { display: none; }
+/* until the episode list arrives the filter holds its button's height, so the list under it does not move down when
+   the button appears (buildIssueFilter drops .pending, and a dataset with nothing to filter then hides it) */
+.issue-filter.pending:empty { display: block; height: 40px; }
 /* the issue filter: a control like the search above it, reading "Filter by issue" until a problem is chosen, then
    naming it in teal, the colour of what is chosen */
 .if-btn { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 9px 12px;
@@ -614,15 +621,18 @@ aside.left .cam-cell video {
   background: #000;
   object-fit: contain;
 }
+/* every video pane keeps a fixed box from its first paint: a video learns its size only when its metadata arrives,
+   and a pane sized by it pushed everything under it down as each camera loaded (a layout shift of 0.2 to 0.3 at
+   1440px). The frame sits inside the box with object-fit: contain, and layoutFrame keeps the overlays on it */
 aside.left .cam-cell.cam-exo video {
-  max-height: 55vh;
+  max-height: 55vh; aspect-ratio: 16 / 9;
 }
 /* a head camera is a single panel with no wrist row, so it takes more height */
 aside.left .cam-row-single .cam-cell.cam-exo video {
   max-height: 74vh;
 }
 aside.left .cam-cell.cam-wrist video {
-  max-height: 28vh;
+  max-height: 28vh; aspect-ratio: 4 / 3;
 }
 /* Gripper-only rigs (FastUMI): no fixed camera, so the gripper views sit side by side at equal size
    (one gripper: a single panel across the row). The recovery banner, action caption and state note
@@ -631,7 +641,7 @@ aside.left .cam-cell.cam-wrist video {
 aside.left .cam-row-grippers .cam-cell.cam-exo { grid-column: auto; }
 aside.left .cam-row-grippers.cam-row-single .cam-cell.cam-exo { grid-column: 1 / span 2; }
 aside.left .cam-row-grippers .cam-cell video,
-aside.left .cam-row-grippers .cam-cell.cam-wrist video { max-height: 50vh; }
+aside.left .cam-row-grippers .cam-cell.cam-wrist video { max-height: 50vh; aspect-ratio: 4 / 3; }
 aside.left .cam-row-grippers.cam-row-single .cam-cell.cam-exo video { max-height: 60vh; }
 aside.left .cam-row-grippers .prog-overlay { top: calc(var(--fx-top, 0px) + 34px);
   left: calc(var(--fx-left, 0px) + 8px); }
@@ -2406,7 +2416,7 @@ table.et a.et-o { font: 600 11px/1.2 var(--mono); text-decoration: none; white-s
         aria-label="Search this dataset by episode ID">
       <button class="es-clear" id="ep-search-clear" title="Clear search" aria-label="Clear search">&times;</button>
     </div>
-    <div id="issue-filter" class="issue-filter"></div>
+    <div id="issue-filter" class="issue-filter pending"></div>
     <div id="ep-list"></div>
     <div class="rail-dl" id="rail-dl"><div class="rail-dl-in"><div class="dl-box">
       <span class="rail-k" id="dl-k">Download the episodes shown</span>
@@ -4029,6 +4039,7 @@ function buildIssueFilter(ds) {
     for (const f of famsOf(e)) counts.set(f, (counts.get(f) || 0) + 1);
   }
   issueFilterEl.innerHTML = '';
+  issueFilterEl.classList.remove('pending');
   const tagCounts = reviewTagCounts(eps);
   // nothing to filter
   if (!counts.size && !tagCounts.size && !eps.some(e => (e.minor_families || []).length)) return;
@@ -8443,11 +8454,13 @@ function renderEp(d, opts) {
   // measured on (frameKey, kept in exoCell.dataset.fitFrame), so playback never moves them back and forth; a frame of
   // another size (a resize, full screen) is measured again from the start.
   let frameKey = '';
+  // Until the video's metadata arrives the frame is taken to fill the video's fixed box, so the caption's place (over
+  // the footage or below it) is settled at first paint, and a frame of the box's shape never moves it.
   function layoutFrame() {
-    if (!vid || !exoCell || !vid.videoWidth || !vid.videoHeight) return;
+    if (!vid || !exoCell) return;
     const elW = vid.clientWidth, elH = vid.clientHeight;
     if (!elW || !elH) return;
-    const ar = vid.videoWidth / vid.videoHeight;
+    const ar = vid.videoWidth && vid.videoHeight ? vid.videoWidth / vid.videoHeight : elW / elH;
     let dW = elW, dH = elW / ar;
     if (dH > elH) { dH = elH; dW = elH * ar; }
     frameKey = Math.round(dW) + 'x' + Math.round(dH);
@@ -9514,6 +9527,8 @@ function renderEp(d, opts) {
   setupSound(_activeFile, eidEnc, on);
   syncAll(vid && keep ? vid.currentTime : 0);
   setupHandPose(vid, exoCell, isEgo, on, _activeFile);
+  // the frame's overlays and the caption's place are settled before the episode first paints, not a frame later
+  layoutFrame();
 }
 
 // ================= other models' labels, kept apart from the board's own (compare/metrics.py) =================

@@ -863,7 +863,7 @@ def cmd_site(a):
            "hand_geometry": bool(hands_res and hands_res["files"] and hands_res["geometry_files"] == hands_res["files"]),
            "keypoints": bool(kp_res and kp_res["files"]), "sensors": bool(sn_res and sn_res["files"]),
            "labels_license": sa.labels_license(a.board), "targets": sa.targets(a.board),
-           "grids": grid_count > 0}
+           "grids": grid_count > 0, "datasets": len(by_ds) or None}
     name = sa.board_name(a.board)
     header = sa.read_header(getattr(a, "header", None))
     (stage / "index.html").write_text(sa.render_index(
