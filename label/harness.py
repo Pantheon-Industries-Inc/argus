@@ -97,11 +97,20 @@ CACHE_WRITE_MULTIPLIER = 1.25
 # Image tokens for a listed OpenAI model, as a multiple of estimate_image_tokens. gpt-6.2-sol billed 2,113, 1,268, 1,921
 # and 687 tokens for images the estimate put at 2,031, 1,246, 1,853 and 707 (at most 4% over), so 1.25 still covers it.
 IMAGE_ESTIMATE_MARGIN = 1.25
-# A final call first asks for this much answer, plus its effort's reasoning room (policy.output_limit), never more than
-# --max-tokens, and reserves exactly that. GPT-6.2 Sol at high effort wrote 11,366 to 14,039 output tokens on four
-# React-lerobot episodes and at most 13,934 on 40 teleop and egocentric ones, so 32,000 is over twice the most seen. A
-# reply cut off there is sent again at the full --max-tokens (auto_resend), which then reserves the full limit.
-FINAL_ANSWER_TOKENS = 24000
+# A final call first asks for this much answer, by the evidence it carries, plus its effort's reasoning room
+# (policy.output_limit), never more than --max-tokens, and reserves exactly that. GPT-6.2 Sol at high effort wrote
+# 11,366 to 14,039 output tokens on four React-lerobot episodes and at most 13,934 on 40 teleop and egocentric ones, so
+# 24,000 at high is about 1.7 times the most seen. A reply cut off there is sent again at the full --max-tokens
+# (auto_resend), which then reserves the full limit. OpenRouter holds every request's output limit against the account's
+# in-flight budget, so the first limit sets how many requests one balance keeps in flight (measured 2026-12-09 on a
+# $256 balance: 312 at 32,000, 425 at 24,000).
+FINAL_ANSWER_TOKENS = {'touch': 16000, 'cameras': 16000}
+
+
+def evidence_kind(req: dict) -> str:
+    """'touch' for a request carrying a touch sensor (evidence_access.inspection_reason, or tactile frames), else
+    'cameras': the key of FINAL_ANSWER_TOKENS."""
+    return 'touch' if req.get('inspection_reason') == 'touch' or req.get('native_tactile_frames') else 'cameras'
 
 # Requests carry at most 500 images, and at most me.image_limit_bytes(model) of images as the provider counts them
 # (50MB, or 30MB for anthropic/ models; label/episode.py steps the cell width down to fit).
@@ -798,7 +807,7 @@ def label_episode(ep_dir: Path, out_path: Path, *, model: str, reasoning: str, a
     return _call_and_record(ep_dir, out_path, req["content"], req["image_bytes"], fields, model=model,
                             reasoning=reasoning, api_key=api_key, max_tokens=max_tokens, timeout=timeout,
                             dry_run=dry_run, prompt_text=req["prompt"], evidence_access=req["evidence_access"],
-                            reserve_final=reserve_final, reserve_selection=reserve_selection,
+                            evidence=evidence_kind(req), reserve_final=reserve_final, reserve_selection=reserve_selection,
                             settle_selection=settle_selection, settle_final=settle_final, force_refresh=force_refresh,
                             require_known_pricing=require_known_pricing, inspection_refresh_id=inspection_refresh_id,
                             pricing_quote=pricing_quote, retry_note=retry_note)
@@ -1164,13 +1173,14 @@ def final_cost_bound(content: list, max_tokens: int, *, model=DEFAULT_MODEL, req
     return math.ceil((prompt_bound * price_in + max_tokens * price_out) * 1_000_000) / 1_000_000
 
 
-def final_output_limit(max_tokens: int, reasoning: str, fields: dict) -> int:
-    """The output limit a final call sends and reserves: FINAL_ANSWER_TOKENS plus the effort's reasoning room, at most
-    max_tokens, or the full max_tokens once an earlier send of this unit was cut off (finish_reason length)."""
+def final_output_limit(max_tokens: int, reasoning: str, fields: dict, evidence: str = 'cameras') -> int:
+    """The output limit a final call sends and reserves: FINAL_ANSWER_TOKENS for its evidence plus the effort's
+    reasoning room, at most max_tokens, or the full max_tokens once an earlier send of this unit was cut off
+    (finish_reason length)."""
     history = fields.get('final_cost_history') or []
     if any(isinstance(attempt, dict) and reply_truncated(attempt) for attempt in history):
         return max_tokens
-    return min(max_tokens, policy.output_limit(FINAL_ANSWER_TOKENS, reasoning))
+    return min(max_tokens, policy.output_limit(FINAL_ANSWER_TOKENS[evidence], reasoning))
 
 
 def persist_final_claim(path: Path, claim: dict) -> None:
@@ -1879,7 +1889,7 @@ def camera_observation_sources_match(parent, child, views) -> bool:
 
 def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int, fields: dict, *, model: str,
                      reasoning: str, api_key: str, max_tokens: int, timeout: int, dry_run: bool = False,
-                     prompt_text: str = "", evidence_access=None, reserve_final=None,
+                     prompt_text: str = "", evidence_access=None, evidence: str = 'cameras', reserve_final=None,
                      reserve_selection=None, settle_selection=None, settle_final=None, force_refresh=False,
                      require_known_pricing=False, inspection_refresh_id=None, pricing_quote=None,
                      retry_note=None) -> dict:
@@ -1887,7 +1897,7 @@ def _call_and_record(ep_dir: Path, out_path: Path, content: list, img_bytes: int
     given, is appended to the request as its last text (resend_note) and kept in config.retry_note."""
     fields = {**fields, **(_billing_fields(out_path) if 'final_cost_history' not in fields else {})}
     # the output limit this unit's final call sends and reserves (final_output_limit)
-    limit = final_output_limit(max_tokens, reasoning, fields)
+    limit = final_output_limit(max_tokens, reasoning, fields, evidence)
     def verify_inputs():
         saved = fields.get('input_identity')
         if saved is None:
