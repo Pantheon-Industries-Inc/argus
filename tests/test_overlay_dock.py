@@ -444,6 +444,11 @@ def test_notes_on_a_playing_episode_show_every_field_and_never_move_overlap_or_c
     notes = [sum(b["cls"] in ("state-toast", "recovery-overlay", "sensor-finding-card", "ov-more") for b in f["boxes"])
              for f in frames]
     assert max(notes) >= 3, max(notes)
+    # the recovery note's window opens at 1.2s, 0.3s before its failure, and the page draws its notes on every frame of
+    # playback, so it comes within a frame or two; drawn on timeupdate (about every 250ms in Chrome) it came at 1.34s
+    # to 1.50s and was sometimes still fading in when the test read it at 1.47s
+    came = next(f["t"] for f in frames if any(b["cls"] == "recovery-overlay" and not b["ghost"] for b in f["boxes"]))
+    assert came <= 1.3, came
     bad = _defects(frames) + _missing(frames)
     assert not bad, f"{len(bad)} defects at {width}px, the first:\n" + "\n".join(bad[:15])
 

@@ -7376,8 +7376,27 @@ function setupPresentedVideoClock(video, on, render, pending) {
     pending(true);
     if (!awaitingSeek) watch();
   };
+  // While the video plays, the annotations follow every animation frame whose media time moved. Chrome fires
+  // timeupdate only about every 250ms, so a note drawn on it came up to a quarter second after its moment: the busy
+  // board's recovery note, due at 1.2s, first showed at 1.34s to 1.50s on CI and was still fading in at 1.47s.
+  let following = 0, followed = null;
+  const follow = () => {
+    following = 0;
+    if (disposed || video.paused || video.ended) return;
+    if (ready() && frame != null && !awaitingSeek && video.currentTime !== followed) {
+      followed = video.currentTime;
+      video._annotationFrame.clock = video.currentTime;
+      render(video.currentTime);
+    }
+    following = requestAnimationFrame(follow);
+  };
+  const startFollowing = () => {
+    if (!following && !disposed && !video.paused && !video.ended && typeof requestAnimationFrame === 'function')
+      following = requestAnimationFrame(follow);
+  };
   const refresh = () => {
     if (disposed) return;
+    startFollowing();
     if (awaitingSeek) return;
     if (unchanged != null && ready()) accept(unchanged);
     else if (presented != null && ready()) accept(presented);
@@ -7400,9 +7419,13 @@ function setupPresentedVideoClock(video, on, render, pending) {
   for (const event of ['loadeddata', 'seeked', 'timeupdate', 'play', 'pause']) on(video, event, refresh);
   for (const event of ['emptied', 'error']) on(video, event, () => begin(null));
   on(video, 'ended', () => { cancel(); if (!disposed) render(video.currentTime); });
-  pending(frame == null); watch();
+  pending(frame == null); watch(); startFollowing();
   return {begin, time: () => ready() && frame != null ? video.currentTime : null,
-    dispose() { disposed = true; generation++; cancel(); frame = null; }};
+    dispose() {
+      disposed = true; generation++; cancel(); frame = null;
+      if (following) cancelAnimationFrame(following);
+      following = 0;
+    }};
 }
 
 function renderEp(d, opts) {
