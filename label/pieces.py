@@ -446,6 +446,13 @@ def write_pieces(ep_dir: Path, pieces_root: Path, overlap_s: float | None = None
             if ctx.get("depth_presentation_times"):
                 with np.load(ep_dir / ctx["depth_presentation_times"]) as dt:
                     np.savez(d / ctx["depth_presentation_times"], **{key: dt[key] - origin for key in dt.files})
+        if (ep_dir / "audio.json").exists():
+            # each microphone's file is the recording's own; the part's clock starts at its first frame, so where that
+            # falls in the file moves by the same origin as the depth times (prepare/formats.py write_audio)
+            origin = float(t[k0]) + float(ctx.get("clock_zero_s") or 0.0)
+            audio = json.loads((ep_dir / "audio.json").read_text())
+            write_atomic(d / "audio.json", {k: {**e, "offset_s": float(e["offset_s"]) + origin}
+                                            for k, e in audio.items()}, indent=1)
         if z is not None:
             if unaligned:
                 # Original source rows remain untimed evidence; camera indices cannot select their rows.

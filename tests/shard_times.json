@@ -253,5 +253,6 @@
  "tests/test_step_phrase.py": 0.3,
  "tests/test_naming_colour_and_lookalikes.py": 0.3,
  "tests/test_motion_direction_frame.py": 0.3,
- "tests/test_lerobot_audio.py": 1.0
+ "tests/test_lerobot_audio.py": 1.0,
+ "tests/test_board_sound.py": 3.5
 }

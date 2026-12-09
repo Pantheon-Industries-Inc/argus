@@ -6922,7 +6922,7 @@ def lerobot_image_depth(ep, ctx, root, df, signals, *, anchor_times=None, image_
 def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None, row=None):
     signals = recorded_signals(df, set(used) | set(root.get('image_depths') or []), n, root['features'])
     fps = float(episode_fps(ctx, times=anchor_times, default=None)[0] or declared_fps(root) or 30.)
-    lerobot_audio(signals, root, row or {}, n, fps, anchor_times=anchor_times)
+    write_audio(ep, lerobot_audio(signals, root, row or {}, n, fps, anchor_times=anchor_times))
     return lerobot_image_depth(ep, ctx, root, df, signals, anchor_times=anchor_times)
 
 
@@ -6980,16 +6980,32 @@ def audio_loudness(path: Path, start_s: float, edges: np.ndarray) -> tuple[np.nd
     return out, rate
 
 
-def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, anchor_times=None) -> None:
+AUDIO_JSON = "audio.json"
+
+
+def write_audio(ep: Path, entries: dict) -> None:
+    """audio.json ({signal name: {"key", "path", "offset_s", "sample_rate"}}): each microphone's file and where the
+    episode clock's 0 falls in it, file time = offset_s + episode time (before context.json clock_zero_s), which
+    board/clips.py cuts the board's sound from. An episode with no sound keeps no audio.json from an earlier run."""
+    p = Path(ep) / AUDIO_JSON
+    if not entries:
+        p.unlink(missing_ok=True)
+        return
+    Path(ep).mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(entries, indent=1))
+
+
+def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, anchor_times=None) -> dict:
     """Each LeRobot audio feature (dtype audio, huggingface/lerobot#2824) as a signal of its loudness on the episode's
     frames, root mean square and peak per frame, marked {"kind": "samples", "sample_rate"} as the MCAP reader marks a
     contact microphone, so the board shows it as that sound's lane. The episode's audio is at from_timestamp (its
     place in a packed v3 file) plus the feature's start_time_s (the audio LeRobot records before the episode's first
     frame) plus the frame's time on the episode clock. Audio that is not uploaded or does not decode is named in
-    left_out with why, never dropped without a word."""
+    left_out with why, never dropped without a word. Returns each kept microphone's write_audio entry."""
     keys = root.get("audio") or []
     if not keys or not n:
-        return
+        return {}
+    clips = {}
     t = np.asarray(anchor_times, dtype=np.float64) if anchor_times is not None and len(anchor_times) == n \
         else np.arange(n) / fps
     edges = np.append(t, t[-1] + (float(np.median(np.diff(t))) if n > 1 else 1.0 / fps))
@@ -7012,6 +7028,8 @@ def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, an
         kept = out.add(key, a, names=["root mean square", "peak"], origin=Path(path).name,
                        source=f"LeRobot audio file {Path(path).resolve().relative_to(Path(root['dir']).resolve()).as_posix()}")
         out.meta[kept].update({"kind": "samples", "sample_rate": rate})
+        clips[kept] = {"key": key, "path": str(Path(path).resolve()), "offset_s": base + lead, "sample_rate": rate}
+    return clips
 
 
 _PACKED_OWNERSHIP_LOCK = threading.RLock()
