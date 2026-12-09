@@ -264,10 +264,12 @@ def test_final_http_error_status_is_unpaid_and_resumes(tmp_path, monkeypatch, pr
 
 
 @pytest.mark.parametrize('outcome', ['timeout', 504])
-def test_unknown_final_outcome_is_sent_again_twice_and_keeps_every_reserve(tmp_path, monkeypatch, prompt_growth, outcome):
+def test_unknown_final_outcome_is_sent_again_and_keeps_every_reserve(tmp_path, monkeypatch, prompt_growth, outcome):
     # Sent, then no answer (a read timeout, a gateway timeout): the request may have been billed, so its reservation
-    # stays. Argus sends it again automatically, at most twice (AUTO_RESENDS), each attempt keeping its reservation,
-    # and a plain resume past that bound never sends it again.
+    # stays. Argus sends it again automatically, each attempt keeping its reservation, and a plain resume past that
+    # bound never sends it again. A gateway timeout is the provider's and is sent again up to twice (AUTO_RESENDS); a
+    # connection our own client closed as dead is sent again once (CLIENT_TIMEOUT_RESENDS).
+    resends = harness.CLIENT_TIMEOUT_RESENDS if outcome == 'timeout' else harness.AUTO_RESENDS
     from test_camera_timing import recording
     ep = recording(tmp_path, np.arange(12) / 30)
     sent = []
@@ -294,11 +296,13 @@ def test_unknown_final_outcome_is_sent_again_twice_and_keeps_every_reserve(tmp_p
     receipt = out / ('noreply_' + ep.name + '.json')
     result = json.loads(receipt.read_text())
     assert result['final_dispatch_outcome'] == 'unverified' and result['final_reserved_usd'] > 0
-    assert sent.count('final') == 1 + harness.AUTO_RESENDS == harness.dispatched_attempts(result)
-    # every attempt that may have been billed is still counted, not only the last
-    assert harness.episode_cost(result) >= (1 + harness.AUTO_RESENDS) * result['final_reserved_usd'] * 0.999
+    assert sent.count('final') == 1 + resends == harness.dispatched_attempts(result)
+    assert len(result['final_cost_history']) == resends
+    # every attempt that may have been billed is counted once, not only the last and never twice
+    assert harness.episode_cost(result) >= (1 + resends) * result['final_reserved_usd'] * 0.999
+    assert harness.episode_cost(result) <= sum(v for _, v in bounds) * 1.001
     original, before = receipt.read_bytes(), list(sent)
-    # Resume reports the unresolved charge while retaining the receipt and refusing a fourth send.
+    # Resume reports the unresolved charge while retaining the receipt and refusing another send.
     assert harness.run_batch([ep], out, **args) == 1
     assert receipt.read_bytes() == original and sent == before
     # a cap that covers one reservation but not a second stops the resend: the first possible charge still counts.
