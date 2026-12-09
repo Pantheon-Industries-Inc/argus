@@ -90,8 +90,8 @@ def test_a_sensor_lane_says_what_it_is_and_when_it_moves():
     r = subprocess.run([shutil.which("node"), str(JS), "--sensor"], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out["once"] == ("6 values (units not recorded), drawn as their overall activity. "
+    assert out["once"] == ("6 values, drawn as their overall activity. "
                            "Active once, from 10.9s to 17.2s."), out["once"]
     assert out["clipped"] == "1 value in N. This overview leaves out some peaks.", out["clipped"]
     # a loudness blip shorter than the 0.1s the title prints reads as one moment, not "from 8.2s to 8.2s"
-    assert out["blip"] == "2 values (units not recorded). Active 2 times, first at 8.2s.", out["blip"]
+    assert out["blip"] == "2 values. Active 2 times, first at 8.2s.", out["blip"]
