@@ -340,7 +340,9 @@ def in_flight_full(code: int, body: str) -> bool:
         return False
     try:
         meta = (json.loads(body).get('error') or {}).get('metadata') or {}
-        if isinstance(meta, dict) and meta.get('reason') == IN_FLIGHT_FULL:
+        # OpenRouter's documented field to branch on is limit_source; reason names the same case
+        if isinstance(meta, dict) and (meta.get('limit_source') == 'openrouter_in_flight_budget'
+                                       or meta.get('reason') == IN_FLIGHT_FULL):
             return True
     except (ValueError, AttributeError):
         pass

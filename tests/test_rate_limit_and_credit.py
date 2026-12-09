@@ -217,3 +217,11 @@ def test_a_full_in_flight_budget_waits_at_the_flex_tier_too(monkeypatch):
         assert len(sent) == 2 and len(slept) == 1 and 30 <= slept[0] <= 60
     finally:
         tier.configure(None, False)
+
+
+def test_the_in_flight_case_is_read_from_its_limit_source(monkeypatch):
+    """OpenRouter says to branch on metadata.limit_source; a body naming only it still takes the wait."""
+    only_source = {'error': {'code': 402, 'message': 'busy', 'metadata': {'limit_source': 'openrouter_in_flight_budget'}}}
+    sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, only_source), OK)
+    assert harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)['choices']
+    assert len(sent) == 2 and len(slept) == 1
