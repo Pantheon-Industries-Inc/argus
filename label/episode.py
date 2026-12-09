@@ -451,6 +451,14 @@ def arm_width(ep: dict) -> int:
     return state_arm_width(ep["context"])
 
 
+def joint_span(ep: dict) -> float | None:
+    """The full span of the episode's joint readings when they are LeRobot's -100 to 100 motor range, which every
+    joint threshold reads as a share of (label/state.py joint_threshold), else None for radians
+    (prepare/formats.py state_joint_span)."""
+    from prepare.formats import state_joint_span
+    return state_joint_span(ep["context"])
+
+
 def state_span(ep: dict) -> tuple[int, int]:
     """The anchor frames [a, b) the recorded state covers: all of them, or context.json state_span when the state was
     moved onto another camera's frames and covers only part of them (board/clips.py reanchor, which leaves no value
@@ -496,7 +504,7 @@ def plan(ep: dict) -> dict:
     if kind != "none" and checks["camera_windows_match_state"]:
         spans = [(x + sa, y + sa) for x, y in ms.still_spans(ep["state"][sa:sb], fps=fps, kind=kind,
                                                             grip_range=ms.gripper_full_range(ep["context"]),
-                                                            width=arm_width(ep))]
+                                                            width=arm_width(ep), span=joint_span(ep))]
         n = T
     else:
         # video only, or a dataset defect (the anchor's frames are not the state's rows): label the video as shipped
@@ -2201,20 +2209,26 @@ def _motion_table(ep: dict, pl: dict) -> str:
                  "AND the recorded turn is near 0 deg (the pose stopped updating); a recorded single-frame "
                  "step of several cm with no jump in the view at that moment")
     else:
-        for r in ms.recorded_joint_motion(st, ks, names, width=arm_width(ep)):
+        span = joint_span(ep)
+        unit = "deg" if span is None else "pct"
+        for r in ms.recorded_joint_motion(st, ks, names, width=arm_width(ep), span=span):
             parts = [f"{a} untracked" if g.get("untracked") else
-                     f"{a} {g['max_deg']:.1f}, {g['max_step_deg']:.1f}, {g['grip_a']:.2f}>{g['grip_b']:.2f}"
+                     f"{a} {g['max_' + unit]:.1f}, {g['max_step_' + unit]:.1f}, {g['grip_a']:.2f}>{g['grip_b']:.2f}"
                      for a, g in r["arms"].items()]
             rows.append(f"  {frame_time(ep, r['a']):.2f}-{frame_time(ep, r['b']):.2f}s | " + " | ".join(parts))
-        what = ("Each row gives, per arm: joints moved up to (deg, the largest change of any one joint "
-                "between the two instants), largest single-frame step (deg, the biggest change of any joint "
+        # joints recorded in LeRobot's -100 to 100 motor range have no angle: their motion is a share of the range
+        measure = "deg" if span is None else "percent of the joint's recorded range"
+        joints = "Joint angles" if span is None else "Joint positions"
+        what = (f"Each row gives, per arm: joints moved up to ({measure}, the largest change of any one joint "
+                f"between the two instants), largest single-frame step ({measure}, the biggest change of any joint "
                 "between two consecutive frames inside the interval), and the gripper value at the two "
-                "instants written start>end. " + ("Joint angles describe recorded configuration, not physical "
+                "instants written start>end. " + (f"{joints} describe recorded configuration, not physical "
                 "event times or gripper location" if recorder_arrival(ep['context']) else
-                "Joint angles tell you whether and when an arm moved, not where its gripper is"))
+                f"{joints} tell you whether and when an arm moved, not where its gripper is"))
         clear = ("an arm that clearly moves in the video over an interval where every joint is recorded as "
-                 "near 0 deg (the recording stopped updating), or the reverse; a single-frame joint step "
-                 "of many degrees with no matching jump in the video")
+                 f"near 0 {'deg' if span is None else 'percent'} (the recording stopped updating), or the reverse; a "
+                 f"single-frame joint step of many {'degrees' if span is None else 'percent of its range'} with no "
+                 "matching jump in the video")
     step_ms = 1000.0 / ep_fps(ep)
     grip = (ep["context"].get("gripper_value") or
             "the dataset's own number (units and direction not documented)").rstrip(".")

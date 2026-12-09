@@ -2775,7 +2775,9 @@ def physical_state_layout(dims: int, rig: str, names=None, *, metadata=None, val
     if kind == "none":
         return kind, note
     units = state_units(metadata or {}, unit_names(names, conversion), dims)
-    expected = ["rad"] * (width - 1) if kind == "joints" else ["m"] * 3 + ["rad"] * 3
+    # joints in LeRobot's motor range (motor_range_state) are read in that range, never as angles
+    joint_unit = MOTOR_RANGE_UNIT if (conversion or {}).get("from") == MOTOR_RANGE_UNIT else "rad"
+    expected = [joint_unit] * (width - 1) if kind == "joints" else ["m"] * 3 + ["rad"] * 3
     found = [units[offset + i] for offset in range(0, dims, width) for i in range(len(expected))]
     if any(unit != want for unit, want in zip(found, expected * (dims // width))):
         return "none", units_note(kind, width, found, names)
@@ -3277,17 +3279,60 @@ def lerobot_motor_range(state, names, roles, units, rig, *, action=None, action_
             "clamped_joints": [names[c] for c in clamped], "version": version}
 
 
+# Readings in that range join the checks as recorded, in the unit MOTOR_RANGE_UNIT, and every check of a joint reads them
+# as a share of the range (state_joint_span): still spans, sudden jumps, a camera frozen while the arm moves, the
+# follower's lag behind its commands, and the gripper never moving. No check here needs a joint's real angle: the
+# gripper's position would need the angles and the arm's kinematics, and it is computed for no joint state. The motion
+# the labeller is shown is in percent of each joint's range, never degrees.
+MOTOR_RANGE_UNIT = "lerobot_motor_range"
+JOINT_RANGE_ISSUE = "joint_range_not_angles"      # reader issue: joints read as a share of LeRobot's range
+
+
+def state_joint_span(ctx: dict) -> float | None:
+    """The full span (200) of an episode's joint readings when they are LeRobot's -100 to 100 motor range (its state
+    contract converted nothing and records the range, motor_range_state), else None for radians."""
+    contract = ctx.get("state_contract") if isinstance(ctx, dict) else None
+    record = contract.get("unit_conversion") if isinstance(contract, dict) else None
+    if ctx.get("state_kind") == "joints" and isinstance(record, dict) and record.get("from") == MOTOR_RANGE_UNIT:
+        return 2 * LEROBOT_MOTOR_RANGE
+    return None
+
+
+def motor_range_state(readings, names, roles, units, rig, found: dict):
+    """(readings, names, roles, units, record, held) of a state or command lerobot_motor_range found in the range:
+    each five-joint arm's held sixth joint in place (with_absent_joints, held its record or None), the joint columns'
+    unit MOTOR_RANGE_UNIT, and the record of that for the contract (no value converted). None when the joints are not
+    a layout the checks read."""
+    held = None
+    absent = with_absent_joints(readings, names, roles, units, rig)
+    if absent is not None:
+        readings, names, roles, units, held = absent
+    columns = _joint_columns(readings, names, roles, rig)
+    if columns is None:
+        return None
+    units = [MOTOR_RANGE_UNIT if i in set(columns) else unit for i, unit in enumerate(units)]
+    record = {"from": MOTOR_RANGE_UNIT, "to": MOTOR_RANGE_UNIT, "columns": columns,
+              "range": [-LEROBOT_MOTOR_RANGE, LEROBOT_MOTOR_RANGE], "basis": found["basis"]}
+    if found.get("clamped_joints"):
+        record["clamped_joints"] = list(found["clamped_joints"])
+    if found.get("version"):
+        record["version"] = found["version"]
+    return readings, list(names), roles, units, record, held
+
+
 def motor_range_note(found: dict) -> str:
-    """The note on a state lerobot_motor_range found in LeRobot's -100 to 100 motor range, or undecided."""
+    """The reader's note on joints lerobot_motor_range found in LeRobot's -100 to 100 motor range, or undecided between
+    it and degrees: why, and which checks read them how."""
     arms = _arm_joints(found["columns"])
-    what = f"{len(arms[0])} joints and then a gripper per arm" if len({len(a) for a in arms}) == 1 \
-        else "named joints and then a gripper per arm"
-    head = f"Kinematic checks unavailable: the recorded state's value names give {what}, but "
-    tail = " Original readings remain signals without rescaling."
+    what = f"{len(arms[0])} joints" if len({len(a) for a in arms}) == 1 else "the joints"
+    run = (" Every joint check reads them as a share of that range: still spans, sudden jumps, a camera frozen while "
+           "the arm moves, the arm's lag behind its commands and a gripper that never moves. The gripper's position, "
+           "which needs real angles and the arm's kinematics, is not computed, and the recorded motion is given in "
+           "percent of each joint's range, not degrees.")
     if found["basis"] == "undecided":
-        return (head + "no unit is declared for the joint positions and every reading stays within -100 to 100, "
-                "which fits both degrees and LeRobot's -100 to 100 motor range; a unit declared in the dataset's "
-                "metadata (units) lets them run." + tail)
+        return (f"The recorded positions of the {what} declare no unit and stay within -100 to 100, which fits both "
+                "degrees and LeRobot's -100 to 100 motor range, so they are read as that range and never as "
+                "angles." + run)
     if found["basis"] == "clamped":
         joints = found["clamped_joints"]
         why = (f"{', '.join(joints)} read{'s' if len(joints) == 1 else ''} exactly -100 or 100, where LeRobot clamps "
@@ -3295,8 +3340,8 @@ def motor_range_note(found: dict) -> str:
     else:
         why = (f"LeRobot writes its {found['version']} format with motor-named joints in that range by default, and "
                "no reading goes past 100")
-    return (head + f"the joint positions are LeRobot's -100 to 100 motor range, not degrees: {why}. Angles need the "
-            "arm's calibration, which the dataset does not include." + tail)
+    return (f"The recorded positions of the {what} are LeRobot's -100 to 100 motor range, not degrees: {why}. Angles "
+            "need the arm's calibration, which the dataset does not include." + run)
 
 
 def lerobot_physical_state(state, action, rig, names, roles, features, columns, action_columns, native_adapter=None,
@@ -3328,8 +3373,10 @@ def lerobot_physical_state(state, action, rig, names, roles, features, columns, 
             extremes=[] if columns else lerobot_recorded_extremes(root, "observation.state"),
             action_extremes=[] if action_columns else lerobot_recorded_extremes(root, "action"),
             version=str(root.get("version") or ""))
-        if motor is not None:
-            return "none", motor_range_note(motor), state, None, None
+        prepared = motor_range_state(state, names, roles, units, rig, motor) if motor is not None else None
+        if prepared is not None:
+            return motor_range_physical_state(prepared, motor, action, action_names == names and action_names,
+                                              rig, roles, features, columns, action_columns, issues)
     absent = with_absent_joints(state, names, roles, units, rig)
     if absent is not None:
         state, names, roles, units, held = absent
@@ -3344,6 +3391,32 @@ def lerobot_physical_state(state, action, rig, names, roles, features, columns, 
     if proof is not None and absent is not None:
         proof["absent_joints"] = held
     return kind, note, state, action, proof
+
+
+def motor_range_physical_state(prepared, found, action, action_names, rig, roles, features, columns, action_columns,
+                               issues):
+    """lerobot_physical_state's result for joints in LeRobot's -100 to 100 motor range (motor_range_state): kind
+    "joints" with the readings as recorded, the command when its own values have the state's names and read in the
+    same range (a policy's command may pass 100), and the contract recording the range; the note goes into issues."""
+    state, names, state_roles, units, record, held = prepared
+    command = None
+    if action is not None and action_names:
+        # a command read with the state: its values have the state's own names (lerobot_physical_state passes them
+        # only then)
+        command = motor_range_state(action, action_names, list(roles) if roles else [None] * len(action_names),
+                                    state_units(lerobot_state_units(features, action_columns, "action"), action_names,
+                                                action.shape[1]), rig, found)
+        if command is not None and command[1] != names:
+            command = None
+    action, action_units, action_record = (command[0], command[3], command[4]) if command else (None, None, None)
+    proof = lerobot_preparation_contract("joints", names, state_roles, features, columns, action, action_columns,
+                                         units, action_units, record, action_record)
+    if held is not None:
+        proof["absent_joints"] = held
+    if issues is not None:
+        issues.append({"kind": JOINT_RANGE_ISSUE, "signal": "observation.state", "what": motor_range_note(found)})
+    return "joints", None, state, action, proof
+
 
 def state_value_names(feats: dict, state) -> list[str] | None:
     """The names a LeRobot dataset gives observation.state's values in meta/info.json, one per value, for

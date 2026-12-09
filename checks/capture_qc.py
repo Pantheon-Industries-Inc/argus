@@ -67,6 +67,7 @@ from checks.vendor import public_dataset_adapter_qc as up
 from checks.camera_intervals import to_anchor
 from label import episode as me
 from label import frames as mf
+from label import state as ms
 from label.atomic import write_atomic
 from prepare.state_notes import STATE_WHY, NOT_RECORDED, LAYOUT
 from prepare.signal_alignment import recorder_arrival
@@ -852,7 +853,7 @@ def assess(feats: dict) -> dict:
         if not movers:
             return None
         s_raw = np.asarray(ep["state"], dtype=np.float64)
-        w = me.arm_width(ep)
+        w, span = me.arm_width(ep), me.joint_span(ep)
         for g in movers:
             o = 7 * g
             if kind == "ee_pose":
@@ -864,8 +865,11 @@ def assess(feats: dict) -> dict:
                             f"{np.degrees(turn):.0f} deg")
             elif kind == "joints":
                 jt = float(np.nansum(np.abs(np.diff(s_raw[a:b + 1, w * g:w * g + w - 1], axis=0))))
-                if jt >= 0.1:
-                    return f"the recorded {names[g]} arm joints move {np.degrees(jt):.0f} deg in total"
+                # 0.1 rad, or the same share of LeRobot's motor range for joints recorded in it (ms.joint_threshold)
+                if jt >= ms.joint_threshold(np.degrees(0.1), span):
+                    return (f"the recorded {names[g]} arm joints move {np.degrees(jt):.0f} deg in total" if span is None
+                            else f"the recorded {names[g]} arm joints move {100 * jt / span:.0f}% of their range in "
+                                 "total")
         return ""
 
     for v, c in cams.items():
