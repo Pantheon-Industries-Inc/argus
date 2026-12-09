@@ -25,6 +25,8 @@ def episodes(tmp_path, count=3):
     return result
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 @pytest.mark.parametrize('finish', ['stop', 'length'])
 def test_explicit_received_retry_pays_only_for_named_unusable_reply(tmp_path, monkeypatch, finish):
     eps = episodes(tmp_path)
@@ -56,6 +58,8 @@ def test_explicit_received_retry_pays_only_for_named_unusable_reply(tmp_path, mo
     assert output_spend(out) == pytest.approx(paid + .003)
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_reparse_excludes_a_harness_writer_before_reading_receipts(tmp_path, monkeypatch):
     ep = recording(tmp_path, np.arange(12) / 30)
     monkeypatch.setattr(harness.urllib.request, 'urlopen', lambda request, timeout:

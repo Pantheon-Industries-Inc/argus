@@ -1,0 +1,175 @@
+{
+ "source": "staging job Ed4jsN5pTK1kGyhSG8Xe, imstevenpmwork/omx_sentry_1, openai/gpt-6.2-sol, 2026-12-09; untimed_episode_000004 is the same episode labelled again by argus 725f05b the same day",
+ "episodes": {
+  "episode_000000": {
+   "request": {
+    "annotation_policy": {
+     "version": 1,
+     "rig": "teleop_arms",
+     "model": "openai/gpt-6.2-sol",
+     "reasoning": "high",
+     "sample_fps": null,
+     "sample_every_s": 1.0,
+     "part_max_s": 450.0,
+     "dataset_note": "",
+     "inspection": "auto",
+     "imu": "off",
+     "depth_pictures": "off",
+     "field_dictionary": false
+    },
+    "given_prompt": null,
+    "prompt_mode": "inferred",
+    "label_schema": "tasks",
+    "task_prompts": 0
+   },
+   "timesteps_s": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.7
+   ],
+   "face_issues_timed": true,
+   "finish_reason": "stop",
+   "saved_parse_ok": true,
+   "response_text": "{\n  \"scene\": {\n    \"objects\": [\n      {\"attributes\": [\"dark hair and mustache\", \"light T-shirt with a yellow chest patch and a black watch\"], \"name\": \"seated person\", \"location\": \"foreground of both views, with one hand near his chin\"},\n      {\"attributes\": [\"dark armrests\", \"green material over the back\"], \"name\": \"office chair\", \"location\": \"under and behind the seated person\"},\n      {\"attributes\": [\"white work surfaces\", \"wheeled legs\"], \"name\": \"worktables\", \"location\": \"behind the person and to his side\"},\n      {\"attributes\": [\"rectangular black screens\"], \"name\": \"computer monitors\", \"location\": \"on the worktables behind the person\"},\n      {\"attributes\": [\"metal racks\", \"rows of translucent bins\"], \"name\": \"storage shelving\", \"location\": \"along the back of the room\"}\n    ],\n    \"setting\": \"Both views face across an office workshop toward a seated person, worktables, and storage shelves; neither shows an identifiable robot end effector at work.\"\n  },\n  \"timeline_columns\": [\"start_s\", \"end_s\", \"arm\", \"action\", \"object\", \"destination\", \"spatial_relation\", \"contribution\", \"progress\", \"notes\"],\n  \"timeline\": [\n    [0.0, 4.7, \"both\", \"no observable robot action\", null, null, null, \"idle\", 0.0, \"No active arm can be assigned from either view. This does not establish that the robot was stationary.\"]\n  ],\n  \"task_summary\": \"No robot task is observable in this clip.\",\n  \"key_events\": [],\n  \"state_changes\": [],\n  \"tasks\": [],\n  \"scene_graph\": [\n    {\"t_s\": 0.0, \"relations\": [\"seated person seated-in office chair\", \"computer monitors on worktables\", \"worktables behind seated person\", \"storage shelving beyond worktables\"]},\n    {\"t_s\": 4.7, \"relations\": [\"seated person seated-in office chair\", \"computer monitors on worktables\", \"worktables behind seated person\", \"storage shelving beyond worktables\"]}\n  ],\n  \"recovery\": [],\n  \"instruction_variants\": [],\n  \"performance_review\": \"Both views show the seated person making small head and hand shifts, but neither shows a robot-object interaction. Execution quality cannot be assessed from the footage.\",\n  \"data_issues\": [\n    {\"issue\": \"Neither view shows enough of the robot workspace to identify the arm's action, its target, or the task outcome.\", \"category\": \"observability_loss\", \"severity\": \"high\", \"t_s\": 0.0, \"end_s\": 4.7, \"evidence\": \"Throughout 0.00\u20134.70 s, top and wrist show the seated person and surrounding room without a visible end effector or robot-object interaction. The recorded joint-position values change, but the footage does not show what the arm does.\"},\n    {\"issue\": \"An identifiable face is prominent throughout both views.\", \"category\": \"face_visible\", \"severity\": \"medium\", \"t_s\": 0.0, \"end_s\": 4.7, \"evidence\": \"The seated person's face is visible in every supplied top and wrist sample from 0.00 to 4.70 s.\"},\n    {\"issue\": \"The recorded task index has no usable text label.\", \"category\": \"unresolved_task_annotation\", \"severity\": \"low\", \"t_s\": null, \"end_s\": null, \"evidence\": \"The uploader metadata reports task_index 0 with an empty task field and no resolved timed spans. Neither view at 0.00\u20134.70 s establishes a task that could supply a replacement label.\"}\n  ],\n  \"operator_mistakes\": [],\n  \"camera_observations\": [\n    {\"view\": \"exo\", \"content\": \"scene\", \"evidence\": \"Shows a seated person in the foreground, with worktables, monitors, and shelving behind him.\"},\n    {\"view\": \"extra1\", \"content\": \"scene\", \"evidence\": \"Shows the same seated person and room from a slightly different angle, including more of the chair and lap.\"}\n  ]\n}"
+  },
+  "episode_000002": {
+   "request": {
+    "annotation_policy": {
+     "version": 1,
+     "rig": "teleop_arms",
+     "model": "openai/gpt-6.2-sol",
+     "reasoning": "high",
+     "sample_fps": null,
+     "sample_every_s": 1.0,
+     "part_max_s": 450.0,
+     "dataset_note": "",
+     "inspection": "auto",
+     "imu": "off",
+     "depth_pictures": "off",
+     "field_dictionary": false
+    },
+    "given_prompt": null,
+    "prompt_mode": "inferred",
+    "label_schema": "tasks",
+    "task_prompts": 0
+   },
+   "timesteps_s": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.9
+   ],
+   "face_issues_timed": true,
+   "finish_reason": "stop",
+   "saved_parse_ok": false,
+   "response_text": "{\n  \"scene\": {\n    \"objects\": [\n      {\n        \"name\": \"foreground person\",\n        \"attributes\": [\"dark hair and mustache\", \"white T-shirt with a yellow chest patch\", \"seated with elbows raised\"],\n        \"location\": \"center foreground in a rolling chair\"\n      },\n      {\n        \"name\": \"rolling office chair\",\n        \"attributes\": [\"gray armrests\", \"green fabric draped over the back\"],\n        \"location\": \"in front of the worktables\"\n      },\n      {\n        \"name\": \"background person\",\n        \"attributes\": [\"partly obscured by a monitor\"],\n        \"location\": \"at the worktables behind the foreground person\"\n      },\n      {\n        \"name\": \"worktables\",\n        \"attributes\": [\"white tops\", \"dark monitors, lamps, and equipment on top\"],\n        \"location\": \"left and center background\"\n      },\n      {\n        \"name\": \"translucent storage bin\",\n        \"attributes\": [\"rectangular plastic container\", \"white plastic bag draped over the opening\"],\n        \"location\": \"on the floor beside the foreground chair\"\n      },\n      {\n        \"name\": \"storage shelves\",\n        \"attributes\": [\"metal racks holding rows of containers\"],\n        \"location\": \"along the back of the room\"\n      }\n    ],\n    \"setting\": \"Two room-facing views show an office workshop with a seated person in the foreground; neither shows an identifiable robot arm or robot work area.\"\n  },\n  \"timeline_columns\": [\"start_s\", \"end_s\", \"arm\", \"action\", \"object\", \"destination\", \"spatial_relation\", \"contribution\", \"progress\", \"notes\"],\n  \"timeline\": [],\n  \"task_summary\": \"No robot task is visible to label.\",\n  \"key_events\": [],\n  \"state_changes\": [],\n  \"tasks\": [],\n  \"scene_graph\": [\n    {\n      \"t_s\": 0.0,\n      \"relations\": [\n        \"foreground person seated-in rolling office chair\",\n        \"foreground person's raised hand on top of head\",\n        \"rolling office chair in-front-of worktables\",\n        \"translucent storage bin next-to rolling office chair\"\n      ]\n    },\n    {\n      \"t_s\": 1.0,\n      \"relations\": [\n        \"foreground person seated-in rolling office chair\",\n        \"foreground person's hands behind head\"\n      ]\n    },\n    {\n      \"t_s\": 4.9,\n      \"relations\": [\n        \"foreground person seated-in rolling office chair\",\n        \"foreground person's hands behind head\",\n        \"background person behind worktable monitor\",\n        \"translucent storage bin next-to rolling office chair\"\n      ]\n    }\n  ],\n  \"recovery\": [],\n  \"instruction_variants\": [],\n  \"performance_review\": \"The visible motion is mainly the seated person shifting their hands and head. Neither view shows robot manipulation, so operator performance cannot be assessed.\",\n  \"data_issues\": [\n    {\n      \"issue\": \"Neither camera shows an identifiable robot arm, end effector, or task state, so the changing arm-position signals cannot be tied to a visible demonstration.\",\n      \"category\": \"observability_loss\",\n      \"severity\": \"high\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.9,\n      \"evidence\": \"Top and wrist show the seated person and surrounding room at every supplied instant from 0.00 to 4.90 s.\"\n    },\n    {\n      \"issue\": \"The recorded task code has no usable text label or timed step.\",\n      \"category\": \"unresolved_annotation\",\n      \"severity\": \"low\",\n      \"t_s\": null,\n      \"end_s\": null,\n      \"evidence\": \"The supplied metadata reports an empty task field for task_index 0 and no resolved annotation spans.\"\n    },\n    {\n      \"issue\": \"The foreground person's face is visible throughout the clip.\",\n      \"category\": \"face_visible\",\n      \"severity\": \"low\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.9,\n      \"evidence\": \"Top and wrist show the foreground person's face throughout 0.00\u20134.90 s.\"\n    },\n    {\n      \"issue\": \"A second person's face is visible behind a monitor near the end.\",\n      \"category\": \"face_visible\",\n      \"severity\": \"low\",\n      \"t_s\": 4.0,\n      \"end_s\": 4.9,\n      \"evidence\": \"The background face is discernible near the monitor in the final top and wrist samples, especially in the full-size 4.90 s frames.\"\n    }\n  ],\n  \"operator_mistakes\": [],\n  \"camera_observations\": [\n    {\n      \"view\": \"exo\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows a seated person from the front with worktables, monitors, and shelving behind.\"\n    },\n    {\n      \"view\": \"extra1\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows the same person and room from a slightly different angle, with more of the chair and lap in frame.\"\n    }\n  ],\n  \"sensor_findings\": [\n    \"Across the episode, the five arm-position components of observation.state vary, while its gripper component stays at 48.3. The action vector varies, including its gripper component, but its control semantics are unspecified. Neither view confirms physical joint or gripper motion.\"\n  ]\n}"
+  },
+  "episode_000004": {
+   "request": {
+    "annotation_policy": {
+     "version": 1,
+     "rig": "teleop_arms",
+     "model": "openai/gpt-6.2-sol",
+     "reasoning": "high",
+     "sample_fps": null,
+     "sample_every_s": 1.0,
+     "part_max_s": 450.0,
+     "dataset_note": "",
+     "inspection": "auto",
+     "imu": "off",
+     "depth_pictures": "off",
+     "field_dictionary": false
+    },
+    "given_prompt": null,
+    "prompt_mode": "inferred",
+    "label_schema": "tasks",
+    "task_prompts": 0
+   },
+   "timesteps_s": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.867
+   ],
+   "face_issues_timed": true,
+   "finish_reason": "stop",
+   "saved_parse_ok": false,
+   "response_text": "{\n  \"scene\": {\n    \"objects\": [\n      {\n        \"attributes\": [\"dark hair and mustache\", \"light T-shirt with a small yellow chest patch\"],\n        \"name\": \"seated person\",\n        \"location\": \"center foreground, with one arm behind his head and the other extending beyond the frame\"\n      },\n      {\n        \"attributes\": [\"gray armrests\", \"green material visible behind the seat occupant\"],\n        \"name\": \"office chair\",\n        \"location\": \"center foreground\"\n      },\n      {\n        \"attributes\": [\"light-colored work surfaces\", \"black monitors, cables, and small items on top\"],\n        \"name\": \"workbenches\",\n        \"location\": \"behind and to the side of the seated person\"\n      },\n      {\n        \"attributes\": [\"stacked rows of translucent storage bins\"],\n        \"name\": \"storage shelves\",\n        \"location\": \"along the back wall\"\n      }\n    ],\n    \"setting\": \"Two nearby views look across an office workshop toward a seated person; neither shows a robot work area.\"\n  },\n  \"timeline_columns\": [\"start_s\", \"end_s\", \"arm\", \"action\", \"object\", \"destination\", \"spatial_relation\", \"contribution\", \"progress\", \"notes\"],\n  \"timeline\": [],\n  \"task_summary\": \"No robot task can be identified from either view.\",\n  \"key_events\": [],\n  \"state_changes\": [],\n  \"tasks\": [],\n  \"scene_graph\": [\n    {\n      \"t_s\": 0.0,\n      \"relations\": [\n        \"seated person sits-on office chair\",\n        \"office chair is-in-front-of workbenches\",\n        \"workbenches are-in-front-of storage shelves\"\n      ]\n    },\n    {\n      \"t_s\": 4.87,\n      \"relations\": [\n        \"seated person sits-on office chair\",\n        \"office chair is-in-front-of workbenches\",\n        \"workbenches are-in-front-of storage shelves\"\n      ]\n    }\n  ],\n  \"recovery\": [],\n  \"instruction_variants\": [],\n  \"performance_review\": \"Neither camera shows a robot arm, gripper, or task-object interaction, so execution quality cannot be assessed. The seated person shifts his gaze, but the frames do not show him interacting with a robot or task object.\",\n  \"data_issues\": [\n    {\n      \"issue\": \"Neither camera shows the robot or its task workspace, so the recorded position values cannot be tied to a visible action or outcome.\",\n      \"category\": \"observability_loss\",\n      \"severity\": \"high\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.87,\n      \"evidence\": \"Every supplied top and wrist frame shows the seated person and surrounding room, with no visible robot arm, gripper, or manipulation.\"\n    },\n    {\n      \"issue\": \"The seated person's face is visible in both views.\",\n      \"category\": \"face_visible\",\n      \"severity\": \"low\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.87,\n      \"evidence\": \"Top and wrist show the person's face in every supplied frame, including both full-resolution endpoints.\"\n    },\n    {\n      \"issue\": \"The recorded task index has no usable task text or timed annotation span.\",\n      \"category\": \"missing_task_annotation\",\n      \"severity\": \"low\",\n      \"t_s\": null,\n      \"end_s\": null,\n      \"evidence\": \"The uploader's tasks.parquet notes show an empty task field for task_index 0 and no resolved spans. Neither camera provides a basis for reconstructing a task label.\"\n    }\n  ],\n  \"operator_mistakes\": [],\n  \"camera_observations\": [\n    {\n      \"view\": \"exo\",\n      \"content\": \"scene\",\n      \"evidence\": \"The top view shows the seated person's face and upper body, with workbenches, monitors, and storage shelves behind him.\"\n    },\n    {\n      \"view\": \"extra1\",\n      \"content\": \"scene\",\n      \"evidence\": \"The wrist view shows the same person and room from a slightly different framing, including more of the chair and lap.\"\n    }\n  ],\n  \"sensor_findings\": [\n    {\n      \"signal\": \"observation.state\",\n      \"finding\": \"All five named arm-position components vary over the episode; gripper.pos stays at 48.3.\",\n      \"limitation\": \"These readings do not identify an acting side, object contact, or task outcome because no robot is visible.\"\n    },\n    {\n      \"signal\": \"action\",\n      \"finding\": \"The recorded gripper.pos component varies from 28.1 to 33.3 while observation.state gripper.pos remains constant.\",\n      \"limitation\": \"The action vector's semantics are unspecified, so this difference does not establish a gripper command, a grasp attempt, or a recording mismatch.\"\n    }\n  ]\n}"
+  },
+  "episode_000005": {
+   "request": {
+    "annotation_policy": {
+     "version": 1,
+     "rig": "teleop_arms",
+     "model": "openai/gpt-6.2-sol",
+     "reasoning": "high",
+     "sample_fps": null,
+     "sample_every_s": 1.0,
+     "part_max_s": 450.0,
+     "dataset_note": "",
+     "inspection": "auto",
+     "imu": "off",
+     "depth_pictures": "off",
+     "field_dictionary": false
+    },
+    "given_prompt": null,
+    "prompt_mode": "inferred",
+    "label_schema": "tasks",
+    "task_prompts": 0
+   },
+   "timesteps_s": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.9
+   ],
+   "face_issues_timed": true,
+   "finish_reason": "stop",
+   "saved_parse_ok": false,
+   "response_text": "{\n  \"scene\": {\n    \"objects\": [\n      {\n        \"attributes\": [\"light T-shirt with a small yellow chest patch\", \"dark hair, mustache, and dark wristwatch\"],\n        \"name\": \"seated person\",\n        \"location\": \"foreground, facing both cameras\"\n      },\n      {\n        \"attributes\": [\"padded armrests\", \"green backrest\"],\n        \"name\": \"office chair\",\n        \"location\": \"foreground, beneath the seated person\"\n      },\n      {\n        \"attributes\": [\"light-colored work surfaces\", \"dark monitors and assorted equipment\"],\n        \"name\": \"workbenches\",\n        \"location\": \"behind and to the left of the seated person\"\n      },\n      {\n        \"attributes\": [\"open shelves\", \"rows of translucent containers\"],\n        \"name\": \"storage shelving\",\n        \"location\": \"along the back wall\"\n      }\n    ],\n    \"setting\": \"An indoor workshop or office with workbenches and storage; neither view shows a robot arm or a robot manipulation area.\"\n  },\n  \"timeline_columns\": [\"start_s\", \"end_s\", \"arm\", \"action\", \"object\", \"destination\", \"spatial_relation\", \"contribution\", \"progress\", \"notes\"],\n  \"timeline\": [],\n  \"task_summary\": \"No robot task is observable; both cameras show a seated person changing posture.\",\n  \"key_events\": [],\n  \"state_changes\": [\n    {\n      \"t_s\": 2.0,\n      \"object\": \"seated person\",\n      \"from\": \"Left arm extended to the side and right hand behind the head.\",\n      \"to\": \"Left fingers against the mouth and right forearm across the top of the head.\",\n      \"seen_in\": \"The top and wrist views both show the before state at 0.0 s and the after state at 2.0 s, looking toward the person from slightly different frontal angles.\"\n    }\n  ],\n  \"tasks\": [],\n  \"scene_graph\": [\n    {\n      \"t_s\": 0.0,\n      \"relations\": [\"seated person seated-in office chair\", \"person's right hand behind person's head\", \"workbenches behind office chair\"]\n    },\n    {\n      \"t_s\": 2.0,\n      \"relations\": [\"seated person seated-in office chair\", \"person's left fingers against person's mouth\", \"person's right forearm over person's head\"]\n    },\n    {\n      \"t_s\": 4.9,\n      \"relations\": [\"seated person seated-in office chair\", \"person's left fingers against person's mouth\", \"person's right forearm over person's head\"]\n    }\n  ],\n  \"recovery\": [],\n  \"instruction_variants\": [],\n  \"performance_review\": \"Robot execution cannot be assessed from either view. Several recorded arm-position values change, but no robot arm or task object is visible to connect those readings to a physical action.\",\n  \"data_issues\": [\n    {\n      \"issue\": \"Neither camera shows the robot or any robot task action, leaving the recorded arm-position changes without a visible counterpart.\",\n      \"category\": \"observability_loss\",\n      \"severity\": \"high\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.9,\n      \"evidence\": \"Top and wrist show the seated person and surrounding room at every supplied instant from 0.0 to 4.9 s, including both full-resolution endpoint frames.\"\n    },\n    {\n      \"issue\": \"The seated person's face is identifiable throughout the clip.\",\n      \"category\": \"face_visible\",\n      \"severity\": \"low\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.9,\n      \"evidence\": \"The face is visible in both top and wrist at all supplied instants; the hand partly covers the mouth from 2.0 s onward but does not hide the face.\"\n    },\n    {\n      \"issue\": \"The recorded task index has no usable text label or resolved timed task span.\",\n      \"category\": \"unresolved_task_annotation\",\n      \"severity\": \"low\",\n      \"t_s\": null,\n      \"end_s\": null,\n      \"evidence\": \"The uploader metadata reports task_index 0 with an empty task field and no recorded annotation spans.\"\n    }\n  ],\n  \"operator_mistakes\": [],\n  \"camera_observations\": [\n    {\n      \"view\": \"exo\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows a seated person from the front, with workbenches and storage in the background.\"\n    },\n    {\n      \"view\": \"extra1\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows the same person, chair, and room from a slightly different frontal angle.\"\n    }\n  ]\n}"
+  },
+  "untimed_episode_000004": {
+   "request": {
+    "annotation_policy": {
+     "version": 1,
+     "rig": "teleop_arms",
+     "model": "openai/gpt-6.2-sol",
+     "reasoning": "high",
+     "sample_fps": null,
+     "sample_every_s": 1.0,
+     "part_max_s": 450.0,
+     "dataset_note": "",
+     "inspection": "auto",
+     "imu": "off",
+     "depth_pictures": "off",
+     "field_dictionary": false
+    },
+    "given_prompt": null,
+    "prompt_mode": "inferred",
+    "label_schema": "tasks",
+    "task_prompts": 0
+   },
+   "timesteps_s": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    4.867
+   ],
+   "face_issues_timed": true,
+   "finish_reason": "stop",
+   "saved_parse_ok": false,
+   "response_text": "{\n  \"scene\": {\n    \"objects\": [\n      {\n        \"attributes\": [\"dark hair and a mustache\", \"light T-shirt with a small yellow chest graphic\"],\n        \"name\": \"seated person\",\n        \"location\": \"foreground in both views\"\n      },\n      {\n        \"attributes\": [\"padded armrests\", \"green backrest\"],\n        \"name\": \"office chair\",\n        \"location\": \"under the seated person\"\n      },\n      {\n        \"attributes\": [\"light work surface\", \"monitors and assorted supplies on top\"],\n        \"name\": \"workbench\",\n        \"location\": \"behind the seated person\"\n      },\n      {\n        \"attributes\": [\"open shelves\", \"rows of storage bins\"],\n        \"name\": \"storage shelving\",\n        \"location\": \"at the back of the room\"\n      }\n    ],\n    \"setting\": \"Both cameras look into a workshop or office area toward a seated person; neither shows a robot arm or its manipulation area.\"\n  },\n  \"timeline_columns\": [\"start_s\", \"end_s\", \"arm\", \"action\", \"object\", \"destination\", \"spatial_relation\", \"contribution\", \"progress\", \"notes\"],\n  \"timeline\": [],\n  \"task_summary\": \"Do not assign a robot task: neither view shows a robot arm or an object it acts on.\",\n  \"key_events\": [],\n  \"state_changes\": [],\n  \"tasks\": [],\n  \"scene_graph\": [\n    {\n      \"t_s\": 0.0,\n      \"relations\": [\n        \"seated person seated-in office chair\",\n        \"office chair in-front-of workbench\",\n        \"storage shelving behind workbench\"\n      ]\n    },\n    {\n      \"t_s\": 4.87,\n      \"relations\": [\n        \"seated person seated-in office chair\",\n        \"office chair in-front-of workbench\",\n        \"storage shelving behind workbench\"\n      ]\n    }\n  ],\n  \"recovery\": [],\n  \"instruction_variants\": [],\n  \"performance_review\": \"Robot execution cannot be assessed because neither camera shows the arm, its contacts, or a task outcome. The seated person turns their head, but the footage does not establish any interaction with the robot or its workspace.\",\n  \"data_issues\": [\n    {\n      \"issue\": \"Neither camera shows the robot or its manipulation area at any sampled time, so the recorded joint-position changes cannot be linked to a visible task.\",\n      \"category\": \"observability_loss\",\n      \"severity\": \"high\",\n      \"t_s\": null,\n      \"end_s\": null,\n      \"evidence\": \"From 0.00 through 4.87 s, both top and wrist show a seated person and the surrounding room rather than the robot or its work surface.\"\n    },\n    {\n      \"issue\": \"The recorded task code has no resolvable task text.\",\n      \"category\": \"unresolved_annotation\",\n      \"severity\": \"low\",\n      \"t_s\": null,\n      \"end_s\": null,\n      \"evidence\": \"The uploader metadata maps task_index 0 to an empty task field and supplies no timed annotation spans. Neither camera shows a task from which to recover the label.\"\n    },\n    {\n      \"issue\": \"The seated person's face is visible throughout the supplied views.\",\n      \"category\": \"face_visible\",\n      \"severity\": \"low\",\n      \"t_s\": 0.0,\n      \"end_s\": 4.87,\n      \"evidence\": \"Both top and wrist show the person's face at every supplied instant, including the enlarged first and last frames.\"\n    }\n  ],\n  \"operator_mistakes\": [],\n  \"camera_observations\": [\n    {\n      \"view\": \"exo\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows a seated person from the front, with a workbench, monitors, and storage shelving behind them.\"\n    },\n    {\n      \"view\": \"extra1\",\n      \"content\": \"scene\",\n      \"evidence\": \"Shows the same seated person and surrounding room from a slightly different frontal perspective.\"\n    }\n  ],\n  \"sensor_findings\": [\n    {\n      \"signal\": \"observation.state\",\n      \"finding\": \"The five named arm-joint position values vary over the recording; the named gripper position remains at 48.3.\",\n      \"limitation\": \"The readings do not establish a visible motion phase, an object contact, or a task outcome.\"\n    },\n    {\n      \"signal\": \"action\",\n      \"finding\": \"The six recorded action components vary, including gripper.pos, which ranges from 28.1 to 33.3.\",\n      \"limitation\": \"The action semantics are unspecified. The gripper component does not establish a command, a grasp, or a mismatch with the observed gripper-position channel.\"\n    }\n  ]\n}"
+  }
+ }
+}

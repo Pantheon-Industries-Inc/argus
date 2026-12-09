@@ -261,5 +261,6 @@
  "tests/test_five_joint_arms.py": 2.0,
  "tests/test_selection_cache.py": 1.5,
  "tests/test_short_detail_views.py": 2.0,
- "tests/test_tactile_grid_cells.py": 2.5
+ "tests/test_tactile_grid_cells.py": 2.5,
+ "tests/test_empty_timeline_reply.py": 3.0
 }

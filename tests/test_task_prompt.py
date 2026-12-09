@@ -39,6 +39,8 @@ def main(rig, recorded=True):
     text = text.replace(*FACE_TIMED)
     assert text.count(NAMING[0]) == 1
     text = text.replace(*NAMING)
+    assert text.count(EMPTY_TIMELINE[0]) == 1
+    text = text.replace(*EMPTY_TIMELINE)
     if rig != 'ego_head':
         for old, new in UNHELD_CONTACT + (UNHELD_CONTACT_HANDHELD if rig == 'handheld_gripper' else []):
             assert text.count(old) == 1, old[:60]
@@ -140,6 +142,15 @@ IDLE_LOW = ('  it is would barely be affected. For operator mistakes',
 FACE_TIMED = ('     "t_s": <float when it starts, or null if it spans the episode>,\n',
               '     "t_s": <float when it starts, or null if it spans the episode (never for face_visible: each stretch a'
               ' face is seen is its own timed issue)>,\n')
+
+
+# An edit (2026-12-09) to every rig's timeline rules: on staging, GPT-6.2 Sol left the timeline of 3 of
+# 7 omx_sentry_1 episodes empty, whose cameras show no robot, and the board marked them label_failed
+# (tests/test_empty_timeline_reply.py). The test holds its own copy, as for the edits above.
+EMPTY_TIMELINE = ('- Cover the whole episode with no large unexplained gaps.\n',
+                  '- Cover the whole episode with no large unexplained gaps. The timeline is never empty: where nothing\n'
+                  '  of the task is seen (the cameras miss the work, or nothing happens), that stretch is one idle step\n'
+                  '  whose action says what is seen.\n')
 
 
 # An edit to the robot rigs' prompts (2026-10-24): every example action was a grasp-based phase, and the handheld

@@ -186,7 +186,9 @@ def _reader_in_process(monkeypatch):
     monkeypatch.setenv('ARGUS_READER_ISOLATION', '0')
 
 
-def test_an_incomplete_reply_is_recorded_as_such_and_never_resent_by_itself(tmp_path, monkeypatch):
+@pytest.mark.usefixtures('resends_used_up')
+def test_past_its_resend_an_incomplete_reply_is_recorded_as_such_and_never_resent_by_itself(tmp_path, monkeypatch):
+    """Its one automatic resend (label/harness.py MODEL_REPLY_RESENDS) is covered in tests/test_empty_timeline_reply.py."""
     from test_label import _packed_episode
     ep, _ = _packed_episode(tmp_path)
     out = tmp_path / 'out'
