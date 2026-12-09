@@ -8800,7 +8800,10 @@ function renderEp(d, opts) {
     }
     if (!chip) return;
     chip.style.minHeight = ''; capEl.style.maxWidth = ''; chip.classList.remove('above');
-    if (chip.classList.contains('under')) return;
+    // a chip under the footage keeps the height of its tallest rows for the whole episode, shown or not, so the caption
+    // and the notes' band under it never move when it comes, goes or gains a row
+    const holdUnder = () => chip.style.setProperty('min-height', Math.ceil(chipTallest(chip).height) + 'px', 'important');
+    if (chip.classList.contains('under')) { if (on) holdUnder(); return; }
     chip.classList.add('corner');
     // over the footage, never over the caption below it: the chip stands on the video's own bottom edge (the drawn
     // frame's, --fx-bottom, once the video knows its size), so the caption in the flow under it is never covered
@@ -8815,6 +8818,7 @@ function renderEp(d, opts) {
     chip.classList.remove('corner');
     chip.classList.add('under');
     chip.style.bottom = '';
+    holdUnder();
     exoCell.dataset.fitFrame = frameKey;
   }
   // whether a box drawn over the footage (the caption, the score chip) starts 8px or more below every box of the top row
@@ -8824,18 +8828,29 @@ function renderEp(d, opts) {
   // whether the chip in the corner, at its tallest and widest (the goal's two rows when the episode has both scores),
   // would reach the middle third of the image, where the hands and the objects are. On a small frame it then stands
   // under the footage with the caption for the whole episode, never moving when its rows change.
-  function chipReachesMiddle(chip) {
-    if (!exoCell || !exoCell.contains(chip) || !chip.parentElement) return false;
-    // measured on the chip itself (its id carries its styles), holding its tallest rows and a score wider than any
-    // real one ("10.0") for the moment of the read
+  // the chip's box where it stands now, holding its tallest rows (the goal's two when the episode has both scores) and a
+  // score wider than any real one ("10.0"): measured on the chip itself (its id carries its styles) for the moment of
+  // the read, so the boxes around it can keep clear of it before it first shows
+  function chipTallest(chip) {
     const row = k => `<span class="sc-k">${k}</span><span class="sc-v of10"><span class="sc-num">10.0</span>`
       + '<span class="sc-den">10</span></span>';
-    const html = chip.innerHTML, had = chip.classList.contains('active');
+    const html = chip.innerHTML, had = chip.classList.contains('active'), minH = chip.style.minHeight;
+    const tr = chip.style.transition;
+    chip.style.transition = 'none';                  // the read never starts a fade
     chip.innerHTML = row('Execution') + (Q && Q.outcome != null ? row('Outcome') : '');
     chip.classList.add('active');
+    chip.style.minHeight = '';
     const r = chip.getBoundingClientRect();
     chip.innerHTML = html;
     chip.classList.toggle('active', had);
+    if (minH) chip.style.setProperty('min-height', minH, 'important');
+    void chip.offsetWidth;
+    chip.style.transition = tr;
+    return r;
+  }
+  function chipReachesMiddle(chip) {
+    if (!exoCell || !exoCell.contains(chip) || !chip.parentElement) return false;
+    const r = chipTallest(chip);
     const cs = getComputedStyle(exoCell), cr = exoCell.getBoundingClientRect();
     const fx = k => parseFloat(cs.getPropertyValue(k)) || 0;
     const L = cr.left + fx('--fx-left'), T = cr.top + fx('--fx-top');
@@ -9106,13 +9121,42 @@ function renderEp(d, opts) {
       left: box(pv.l + OV_EDGE, pv.t + OV_EDGE, image.l - OV_EDGE, mBottom),
       right: box(image.l + image.w + OV_EDGE, pv.t + OV_EDGE, pv.r - OV_EDGE, mBottom),
     };
+    // the score chip and the caption over the footage, each at its tallest, are boxes the notes keep clear of all
+    // episode, shown or not, so a note never covers either when it comes
+    const chip = document.getElementById('score-chip');
+    const keepOut = [];
+    const rel = (b, pad) => ({l: b.left - cr.left - pad, t: b.top - cr.top - pad, r: b.right - cr.left + pad,
+      b: b.bottom - cr.top + pad});
+    if (chip && chipMoments && exoCell.contains(chip) && getComputedStyle(chip).position === 'absolute') {
+      const now = chip.getBoundingClientRect(), tall = chipTallest(chip);
+      if (tall.width >= 1 && tall.height >= 1) keepOut.push(rel({left: Math.min(now.left, tall.left),
+        top: Math.min(now.top, tall.top), right: Math.max(now.right, tall.right), bottom: Math.max(now.bottom, tall.bottom)}, 8));
+    }
+    if (capPlan && capPlan.over && capEl && exoCell.contains(capEl)) {
+      const c = capEl.getBoundingClientRect(), shown = c.width >= 1 && c.height >= 1;
+      keepOut.push({l: shown ? c.left - cr.left - 8 : pv.l, r: shown ? c.right - cr.left + 8 : pv.r,
+        t: Math.min(shown ? c.top - cr.top : Infinity, capPlan.top) - 8, b: shown ? c.bottom - cr.top + 8 : pv.b});
+    }
+    // a box that shares a kept-out box's columns ends above it
+    const clearChip = m => keepOut.reduce((m, k) => m.x >= k.r || m.x + m.w <= k.l || m.y >= k.b || m.y + m.h <= k.t
+      ? m : {...m, h: k.t - m.y}, m);
     const margins = [sides[ovSide], sides[ovSide === 'right' ? 'left' : 'right'],
       box(pv.l + OV_EDGE, pv.t + OV_EDGE, pv.r - OV_EDGE, image.t - OV_EDGE),
-      box(pv.l + OV_EDGE, image.t + image.h + OV_EDGE, pv.r - OV_EDGE, mBottom)].filter(m => m.w > 0 && m.h > 0);
+      box(pv.l + OV_EDGE, image.t + image.h + OV_EDGE, pv.r - OV_EDGE, mBottom)].map(clearChip)
+      .filter(m => m.w > 0 && m.h > 0);
     let bottom = image.t + image.h - controls - 8;
     if (capPlan && capPlan.over) {
       bottom = Math.min(bottom, capPlan.top - 8);
       reserved += capPlan.area;
+    }
+    const colX = colL - cr.left;
+    for (const k of keepOut) if (k.r > colX && k.l < colX + colW) bottom = Math.min(bottom, k.t);
+    // the chip's area over the image counts with the boxes that leave the notes less room (the caption's is in its plan)
+    if (keepOut.length && !(capPlan && capPlan.over)) {
+      const k = keepOut[0];
+      const w = Math.min(k.r - 8, image.l + image.w) - Math.max(k.l + 8, image.l);
+      const h = Math.min(k.b - 8, image.t + image.h) - Math.max(k.t + 8, image.t);
+      if (w > 0 && h > 0) reserved += w * h;
     }
     let bandBox = null;
     if (band) {

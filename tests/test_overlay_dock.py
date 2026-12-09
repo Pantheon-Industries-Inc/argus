@@ -236,6 +236,19 @@ def busy_board(tmp: Path, clip_dir: Path) -> tuple[Path, str]:
     return board, files[0].name
 
 
+def scored_board(tmp: Path, clip_dir: Path) -> tuple[Path, str]:
+    """The busy board with the episode's scores, so the score chip shows from the goal at 2.3s, while a state change and
+    sensor findings show: on the so101_audio episode a state change note covered the chip at 1440px, and at 390px the
+    chip under the footage grew when it first showed and pushed the caption and the notes' band 78px down mid-note."""
+    board, name = busy_board(tmp, clip_dir)
+    f = board / "qa" / name
+    doc = json.loads(f.read_text())
+    doc["completion"] = {**(doc.get("completion") or {}), "task_completed": "success", "completed_at_s": 2.3}
+    doc["scores"] = {"version": 2, "execution": 9.0, "outcome": 8.0, "subgoals": []}
+    f.write_text(json.dumps(doc))
+    return board, name
+
+
 # Every box over the main camera, every animation frame: where it is, whether it shows, and the drawn image's box.
 SAMPLER = r"""
 window.__ov = [];
@@ -363,7 +376,7 @@ def _defects(frames: list[dict]) -> list[str]:
     hides, clamps or cuts part of its text, a note outside the player and the band shown under it, a "+N more" that holds notes back, two boxes that overlap (a note fading
     out under the one that takes its slot, in the same box, is a crossfade and allowed), and boxes over the image that
     cover more than 30% of it or reach into its middle third."""
-    bad, last = [], {}
+    bad, last, caption_at = [], {}, {}
     for f in frames:
         im, boxes = f["img"], f["boxes"]
         for b in boxes:
@@ -382,6 +395,14 @@ def _defects(frames: list[dict]) -> list[str]:
                 bad.append(f"t={f['t']:.2f} {b['cls']} moved or resized from {p} to "
                            f"{ {k: round(b[k]) for k in ('x', 'y', 'w', 'h')} }")
         last = {b["id"]: {k: round(b[k]) for k in ("x", "y", "w", "h")} for b in notes}
+        # the caption and the score chip are reserved boxes: the caption's bottom line keeps its place (its top follows
+        # its text), so nothing under it moves
+        for b in boxes:
+            if b["cls"] == "video-overlay" and not b["ghost"]:
+                p, y = caption_at.get(b["id"]), b["y"] + b["h"]
+                if p is not None and abs(p - y) > 0.5:
+                    bad.append(f"t={f['t']:.2f} the caption's bottom moved from y={p:.0f} to y={y:.0f}")
+                caption_at[b["id"]] = y
         for i, a in enumerate(boxes):
             for b in boxes[i + 1:]:
                 ox = min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"])
@@ -423,5 +444,26 @@ def test_notes_on_a_playing_episode_show_every_field_and_never_move_overlap_or_c
     notes = [sum(b["cls"] in ("state-toast", "recovery-overlay", "sensor-finding-card", "ov-more") for b in f["boxes"])
              for f in frames]
     assert max(notes) >= 3, max(notes)
+    bad = _defects(frames) + _missing(frames)
+    assert not bad, f"{len(bad)} defects at {width}px, the first:\n" + "\n".join(bad[:15])
+
+
+@pytest.mark.skipif(chrome() is None, reason=f"no Google Chrome or Chromium on this {platform.system()} machine")
+@pytest.mark.skipif(clips.tools.ffmpeg_or_none() is None, reason="no ffmpeg to make the clip")
+@pytest.mark.parametrize("width,height", [(390, 844), (1440, 900)])
+def test_notes_keep_clear_of_the_score_chip_and_the_caption(tmp_path, monkeypatch, width, height):
+    """The score chip and the caption are reserved boxes: no note covers them, and a chip that comes and goes moves
+    nothing, so a note never leaves the player or the band under it."""
+    board, file = scored_board(tmp_path, tmp_path / "clips")
+    httpd, url = _serve(monkeypatch, board, tmp_path / "clips")
+    try:
+        frames = _play(chrome(), url, file, width, height)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    chip = [f["t"] for f in frames if any(b["cls"] == "score-chip" for b in f["boxes"])]
+    notes = [f["t"] for f in frames if any(b["cls"] in ("state-toast", "sensor-finding-card") for b in f["boxes"])]
+    # the chip showed while notes did
+    assert chip and set(chip) & set(notes), (len(chip), len(notes))
     bad = _defects(frames) + _missing(frames)
     assert not bad, f"{len(bad)} defects at {width}px, the first:\n" + "\n".join(bad[:15])
