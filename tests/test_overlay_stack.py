@@ -90,45 +90,40 @@ assert(strip.innerHTML.includes(findings[0].headline),'backward replay selects t
                     (HERE / 'fixtures/overlapping_sensor_findings.json').read_text()], check=True)
 
 
-def test_sensor_cards_use_clear_image_gaps_and_attach_when_existing_overlays_fill_them():
+def test_sensor_cards_take_the_margins_or_a_column_clear_of_the_middle_or_the_band_under_a_small_frame():
     script = r"""
-const fs=require('fs'),assert=require('assert');
-const s=fs.readFileSync(process.argv[1],'utf8');
-const start=s.indexOf('  function placeSensors() {'),end=s.indexOf('  let topPlacementFrame',start);
-const rect=(left,top,width,height)=>({left,top,right:left+width,bottom:top+height,width,height});
-const readonly=()=>new Proxy({}, {set(){throw Error('sensor placement changed an existing overlay');}});
-const element=(bounds)=>({style:readonly(),classList:{contains:()=>true},closest:()=>null,getBoundingClientRect:()=>bounds});
-const cr=rect(30,50,700,600),anchor=element(rect(142,158,140,28));
-const recovery=element(rect(142,220,270,80)),state=element(rect(480,230,210,110));
-const caption=element(rect(160,470,380,36));
-const host={style:readonly(),getBoundingClientRect:()=>cr,querySelector:q=>q==='#video-overlay'?caption:null};
-const cards=[0,1].map(()=>({style:{},getBoundingClientRect:()=>rect(0,0,210,100)}));
-const stack={style:{},dataset:{},classList:{toggle(){}},querySelectorAll:()=>cards};
-const band={style:{},hidden:true,getBoundingClientRect:()=>rect(cr.left,cr.bottom,cr.width,0)};
-const page={getElementById:id=>id==='sensor-overlay-stack'?stack:id==='sensor-evidence-band'?band:null};
-const computed=()=>({position:'absolute',opacity:'1',getPropertyValue:k=>({
- '--fx-left':'100px','--fx-right':'100px','--fx-top':'100px','--fx-bottom':'100px'}[k]||'')});
-const presentation={};
-const place=new Function('d','exoCell','topHud','progOverlay','stateToast','recOverlay','document','getComputedStyle',
- s.slice(start,end)+'return placeSensors;')(presentation,host,null,anchor,state,recovery,page,computed);
-const before=[anchor,recovery,state,caption].map(el=>({...el.getBoundingClientRect()}));
-place();
-assert.equal(stack.dataset.layout,'overlay');assert(band.hidden);
-const positions=cards.map(c=>rect(cr.left+parseFloat(c.style.left),cr.top+parseFloat(c.style.top),210,100));
-assert.deepEqual(positions.map(p=>[p.left,p.top]),[[142,308],[408,348]],'both findings receive separate unobstructed regions');
-for(const p of positions) for(const r of before) assert(p.right<=r.left||p.left>=r.right||p.bottom<=r.top||p.top>=r.bottom);
-presentation.viewer_presentation={sensor_overlay_side:'right'};
-for(const card of cards) card.style.left='';
-place();assert(parseFloat(cards[0].style.left)>parseFloat(cards[1].style.left),'a right-side preference changes sensor placement without moving existing overlays');
-recovery.getBoundingClientRect=()=>rect(142,130,500,500);
-place();
-assert.equal(stack.dataset.layout,'attached');assert.equal(band.hidden,false);
-assert(cards.every(c=>parseFloat(c.style.top)>=cr.height),'a full recovery cannot hide a finding or put it over the footage');
-assert(parseFloat(band.style.height)>=100,'the attached strip reserves real space for its cards');
-assert.deepEqual([anchor,state,caption].map(el=>el.getBoundingClientRect()),[before[0],before[2],before[3]]);
-assert.deepEqual(host.getBoundingClientRect(),cr,'findings do not resize the camera');
+const assert=require('assert');
+const {src,piece}=require(process.argv[1])(process.argv[2]);
+const consts=src.match(/^const OV_[^\n]*$/gm).join('\n');
+const geometry=new Function(consts+piece('overlayDockGrid')+piece('overlayDockGeometry')+'return overlayDockGeometry;')();
+// a 640 x 480 frame with a 36px top row, a caption band from y 370 and the player's controls under it, no margins
+const image={l:0,t:0,w:640,h:480},band={x:0,top:486,w:640};
+const left=geometry({image,top:44,bottom:362,reserved:640*36+300*80,side:'left',band,most:3});
+assert.equal(left.mode,'over');
+assert.deepEqual(left.slots.map(s=>[s.x,s.y]),[[12,44],[12,122],[12,200]],'three slots down the left edge');
+assert(left.slots.every(s=>s.w===201&&s.x+s.w<=640/3),'each slot stays out of the middle third');
+const right=geometry({image,top:44,bottom:362,reserved:0,side:'right',band,most:3});
+assert(right.slots.every(s=>s.x>=2*640/3),'a right-side preference takes the right edge');
+// a card taller than a 70px slot makes every slot as tall as it, and the 30% budget sends the rest to the band
+const tall=geometry({image,top:44,bottom:362,reserved:0,side:'left',band,most:4,heightAt:w=>w<250?140:110});
+assert(tall.slots.every(s=>s.h>=(s.w<250?140:110)),'every slot holds the tallest card at its width');
+assert.equal(tall.slots.length,4,'every note that can show has a slot');
+assert(tall.slots.filter(s=>s.y>=486).length>=1,'what the image cannot hold goes to the band');
+// the same frame drawn in a wider player: the 280px black margins beside it take the notes, and none sits on the image
+const wide=geometry({image:{l:280,t:0,w:640,h:480},margins:[{x:12,y:12,w:256,h:390},{x:932,y:12,w:256,h:390}],
+  top:44,bottom:362,reserved:0,side:'left',band:{x:0,top:486,w:1200},most:5});
+assert.equal(wide.mode,'margin');
+assert.equal(wide.slots.length,5);
+assert(wide.slots.every(s=>s.x+s.w<=280||s.x>=920),'no slot covers the image while the margins hold them');
+assert(wide.slots.slice(0,5).every(s=>s.y<486),'the margins hold all five');
+// a phone's 358 x 201 frame has no room beside its middle: the notes sit in the band under it, one slot each
+const phone=geometry({image:{l:0,t:0,w:358,h:201},top:44,bottom:123,reserved:0,side:'left',band:{x:0,top:207,w:358},most:4});
+assert.equal(phone.mode,'band');
+assert.equal(phone.slots.length,4);
+assert.equal(phone.bandH,4*(70+8)+8,'the band keeps the height of its rows for the whole episode');
+assert(phone.slots.every(s=>s.y>=207),'no slot is drawn over the footage');
 """
-    subprocess.run(['node', '-e', CARD_DOM + script, str(SOURCE)], check=True)
+    subprocess.run(['node', '-e', script, str(HERE / 'page_functions.js'), str(SOURCE)], check=True)
 
 
 def test_anomalous_contact_updates_without_changing_numeric_profiles():

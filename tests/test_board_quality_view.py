@@ -181,9 +181,9 @@ const render = chip(chipKes, qs.subgoals, qs, x => String(x), 44, [], {getElemen
 render(4.5);   // the caption is on the contact, so no score beside it
 assert.strictEqual(chipEl.on, false);
 render(5.2);   // the subgoal came after the contact, so it replaced it at once: the caption is on Subgoal 1
-assert(chipEl.on && chipEl.innerHTML === '<span class="sc-k">Subgoal 1</span><span class="sc-v of10"><span class="sc-num">9</span><span class="sc-den">10</span></span>', chipEl.innerHTML);
+assert(chipEl.on && chipEl.innerHTML === '<span class="sc-k" title="Subgoal 1 execution, out of 10">Execution</span><span class="sc-v of10"><span class="sc-num">9</span><span class="sc-den">10</span></span>', chipEl.innerHTML);
 render(6.4);   // still within the subgoal's 1.5s
-assert(chipEl.on && chipEl.innerHTML === '<span class="sc-k">Subgoal 1</span><span class="sc-v of10"><span class="sc-num">9</span><span class="sc-den">10</span></span>', chipEl.innerHTML);
+assert(chipEl.on && chipEl.innerHTML === '<span class="sc-k" title="Subgoal 1 execution, out of 10">Execution</span><span class="sc-v of10"><span class="sc-num">9</span><span class="sc-den">10</span></span>', chipEl.innerHTML);
 render(20);
 assert.strictEqual(chipEl.on, false);
 render(44.5);  // the goal from goal_reached_at_s

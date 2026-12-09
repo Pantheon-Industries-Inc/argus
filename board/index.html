@@ -693,12 +693,12 @@ aside.left .cam-cell.cam-exo .cam-label { top: calc(var(--fx-top, 0px) + 8px); l
   border-radius: var(--r-md); border: 1px solid rgba(255, 255, 255, 0.10);
   padding: 9px 14px; text-align: center;
   font-size: 13px; line-height: 1.4; color: #fff;
-  opacity: 0; transform: translateX(-50%) translateY(6px);
-  transition: opacity 130ms ease, transform 130ms ease;
+  opacity: 0; transform: translateX(-50%);
+  transition: opacity 130ms ease;
   pointer-events: none;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
 }
-.video-overlay.active { opacity: 1; transform: translateX(-50%) translateY(0); }
+.video-overlay.active { opacity: 1; }
 /* while a new picture is decoded (a seek, a drag along the scrubber) the overlays stay up for the picture still on
    screen, and follow it as each new picture is shown; hiding them made every drag blank them until release */
 .video-overlay.adv   { border-left: 3px solid rgba(255,255,255,0.55); box-shadow: 0 4px 18px rgba(0,0,0,0.45); }
@@ -791,9 +791,9 @@ aside.left .cam-row-grippers .top-hud-scene .top-hud-in { flex-direction: column
 /* what the hands wear can be a long phrase: it wraps inside the row's middle column, never past the image */
 .ego-status .es-hand {
   border: 1px solid transparent; text-align: center; max-width: 100%;
-  opacity: 0; transform: translateY(4px); transition: opacity 140ms ease, transform 140ms ease;
+  opacity: 0; transition: opacity 140ms ease;
 }
-.ego-status .es-hand.show { opacity: 1; transform: translateY(0); }
+.ego-status .es-hand.show { opacity: 1; }
 .ego-status .es-hand.hidden-hands { background: rgba(250, 211, 92, 0.95); border-color: rgba(255,223,123,0.95);
   color: #252015; }
 .ego-status .es-hand.gloved { background: rgba(20, 22, 18, 0.9); border-color: rgba(255,255,255,0.3); color: #e6e8df; }
@@ -1096,42 +1096,71 @@ aside.left .grip-strip .sensor-overlay { position: static; order: 2; max-width: 
     box-sizing: border-box; margin: 6px 0 0; }
 }
 
-/* Only sensor annotations use this dock. Existing video overlays keep their layout. */
+/* ---------- the notes that come and go over the footage (overlayDockGeometry, overlayDockAssign) ----------
+   A state change, a recovery, a sensor anomaly and the sensor finding cards share one dock of slots, each tall
+   enough for the episode's longest card at its width, so every card shows all it holds with no hover and no cut.
+   The slots sit in the black margins beside or above the image when the frame has them, else in a column down one
+   edge of the image that stays out of its middle third and, with the caption and the top row, covers at most 30% of
+   it. Cards beyond those slots take slots in a band under the footage whose height is set once for the episode. A
+   card keeps its slot while it shows and fades in and out there. */
 .sensor-overlay-stack { position: absolute; z-index: 5; inset: 0;
   width: 100%; height: 100%; box-sizing: border-box; pointer-events: none; }
 .sensor-finding-group { display: contents; }
 .sensor-finding-group[hidden] { display: none; }
-.sensor-overlay-stack .sensor-overlay, .sensor-overlay-stack .grip-finding-overlay {
-  position: absolute; min-width: 0; max-width: none; margin: 0; box-sizing: border-box;
-  width: min(300px, 42%, calc(100% - var(--fx-left, 0px) - var(--fx-right, 0px) - 24px));
-  padding: 9px 11px; pointer-events: auto; }
-.sensor-finding-card {
-  transition: top 240ms cubic-bezier(.22,.61,.36,1), left 240ms cubic-bezier(.22,.61,.36,1); }
-@media (prefers-reduced-motion: reduce) { .sensor-finding-card { transition: none; } }
-.sensor-evidence-band { grid-column: 1 / -1; background: #000; }
-.sensor-evidence-band[hidden] { display: none; }
+.cam-cell .ov-dock .ov-card, .cam-cell .ov-dock .sensor-finding-card {
+  position: absolute; left: 0; top: 0; right: auto; bottom: auto; z-index: 1; display: flex; flex-direction: column;
+  justify-content: flex-start; gap: 2px; box-sizing: border-box; width: var(--ov-w, 240px); height: var(--ov-h, 70px);
+  min-width: 0; max-width: none; min-height: 0; max-height: none; margin: 0; padding: 7px 10px; overflow: hidden;
+  text-align: left; font: 400 12px/1.35 var(--sans); color: #fff; background: rgba(12,16,20,.86);
+  border: 1px solid rgba(255,255,255,.2); border-left: 3px solid #a9c6cb; border-radius: var(--r-md);
+  box-shadow: 0 2px 12px rgba(0,0,0,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  opacity: 0; visibility: hidden; transform: none; pointer-events: none;
+  transition: opacity 160ms ease, visibility 0s linear 160ms; }
+.cam-cell .ov-dock .ov-card.ov-on, .cam-cell .ov-dock .sensor-finding-card.ov-on {
+  opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 160ms ease, visibility 0s; }
+/* placed once its slot is known: until then a note is never drawn, so it cannot flash at the cell's corner */
+.cam-cell .ov-dock .ov-unplaced { visibility: hidden !important; opacity: 0 !important; }
+/* a note fading out where it stood, under any note that takes its slot */
+.cam-cell .ov-dock .ov-ghost { z-index: 0; pointer-events: none !important; }
+.cam-cell .ov-dock .ov-probe { height: auto !important; visibility: hidden !important; opacity: 0 !important; }
+@media (prefers-reduced-motion: reduce) { .cam-cell .ov-dock .ov-card, .cam-cell .ov-dock .sensor-finding-card {
+  transition: none; } }
+.cam-cell .ov-dock .state-toast.ov-card { border-left-color: #d9dcd2; }
+.cam-cell .ov-dock .recovery-overlay.ov-card { border-left-color: #a3aee0; background: rgba(18,20,34,.88); }
+.cam-cell .ov-dock .recovery-overlay.ov-card.failed { border-left-color: #e58c9a; background: rgba(40,20,22,.88); }
+.cam-cell .ov-dock .sensor-quality { border-left-color: #f1c85a; }
+/* every line of a card wraps inside its slot; nothing is clamped, cut with an ellipsis or kept for a hover */
+.cam-cell .ov-dock .ro-row { line-height: 16px; }
+.cam-cell .ov-dock .ro-badge { padding: 0 7px; font-size: 10px; line-height: 14px; }
+.cam-cell .ov-dock .st-badge { font-size: 10px; line-height: 16px; letter-spacing: .03em; }
+.cam-cell .ov-dock .st-obj { font-size: 12.5px; line-height: 16px; }
+.cam-cell .ov-dock .st-fromto { margin: 0; font-size: 12.5px; line-height: 1.3; }
+.cam-cell .ov-dock .gf-meta { line-height: 16px; }
+.cam-cell .ov-dock :is(.ro-row, .st-badge, .st-obj, .gf-meta, .ro-fail, .gf-title, .se-headline, .st-fromto) {
+  flex: none; margin: 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.cam-cell .ov-dock :is(.ro-fail, .gf-title, .se-headline) { font-size: 12.5px; line-height: 1.3; }
+.cam-cell .ov-dock :is(.ro-fix, .gf-detail, .se-action, .se-timing) { display: block; flex: none; margin: 0;
+  overflow-wrap: anywhere; }
+.cam-cell .ov-dock :is(.gf-pressure, .se-sources) { flex: none; }
+.cam-cell .ov-dock .gf-pressure { display: grid; }
+.cam-cell .ov-dock .se-sources { display: flex; }
 .sensor-overlay-stack .gf-title { display: block; width: 100%; padding: 0; border: 0; background: transparent;
   color: inherit; text-align: left; font: 400 14px/1.35 var(--sans); cursor: pointer; }
-.sensor-overlay-stack .gf-copy { gap: 6px; width: 100%; }
+.cam-cell .ov-dock .gf-title { font-size: 12.5px; line-height: 1.3; }
+.sensor-evidence-band { grid-column: 1 / -1; background: #000; }
+.sensor-evidence-band[hidden] { display: none; }
+.sensor-overlay-stack .gf-copy { gap: 3px; width: 100%; }
 .sensor-overlay-stack .gf-inspect { display: none; }
-.sensor-overlay-stack .gf-time { font-size: 10px; }
-.sensor-overlay-stack .gf-phase { padding: 3px 5px; font-size: 9px; }
+.sensor-overlay-stack .gf-time { font-size: 10.5px; }
+.sensor-overlay-stack .gf-phase { padding: 1px 5px; font-size: 10px; }
 .sensor-overlay-stack .gf-pressure { padding-top: 5px; }
 .sensor-overlay-stack .gf-pressure-head { font-size: 10px; }
 .sensor-overlay-stack .gf-pressure-row { grid-template-columns: 112px minmax(0,1fr); font-size: 10px; }
-.sensor-overlay-stack .gf-pressure-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sensor-overlay-stack .gf-pressure-label { display: block; min-width: 0; overflow-wrap: anywhere; }
 .sensor-overlay-stack .gf-pressure-row svg { height: 20px; }
-.sensor-overlay-stack .gf-pressure-range, .sensor-overlay-stack .gf-pressure-value { display: none; }
-.sensor-overlay-stack .gf-pressure-gap { display: none; }
+.sensor-overlay-stack .gf-pressure-range, .sensor-overlay-stack .gf-pressure-value { display: block; }
 .sensor-overlay-stack .gf-meta { position: static; }
-aside.left .cam-row-grippers.cam-main-scene:has(.sensor-overlay-stack) .cam-cell.cam-exo { grid-column: 1 / span 2; }
-.sensor-overlay-stack .sensor-quality { border-left-color: #f1c85a; }
-@media (max-width: 600px) {
-  .sensor-overlay-stack .grip-finding-overlay { width: min(260px, 54%, calc(100% - var(--fx-left, 0px) - var(--fx-right, 0px) - 16px));
-    left: calc(var(--fx-left, 0px) + 8px); }
-  .sensor-overlay-stack .grip-finding-overlay:has(.gf-pressure) {
-    width: min(260px, 70%, calc(100% - var(--fx-left, 0px) - var(--fx-right, 0px) - 24px)); }
-}
+aside.left .cam-row-grippers.cam-main-scene:has(.ov-dock[data-sensors]) .cam-cell.cam-exo { grid-column: 1 / span 2; }
 
 /* ---------- sensors: the recording's other signals and depth (board/sensors.py) ----------
    Under the timeline and on its time scale. Each signal that changes is a lane as wide as the timeline, so its playhead
@@ -1931,10 +1960,10 @@ h4.subsection { margin: 18px 0 8px; font-size: 12px; font-weight: 600; color: va
   align-items: center; align-content: center;
   padding: 9px 14px; border-radius: var(--r-md); background: rgba(0,0,0,0.6); border: 1px solid rgba(255,255,255,0.14);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  opacity: 0; transform: translateY(6px); pointer-events: none;
-  transition: opacity 150ms ease, transform 150ms ease, min-height 130ms ease;
+  opacity: 0; pointer-events: none;
+  transition: opacity 150ms ease;
 }
-.score-chip.active { opacity: 1; transform: translateY(0); }
+.score-chip.active { opacity: 1; }
 /* a caption under the video (narrow screens): the chip keeps its own size in the corner, clear of the controls */
 .score-chip.corner { bottom: calc(var(--fx-bottom, 0px) + var(--clear-controls)); }
 /* in the corner of a phone's short footage the chip is compact, so it clears the progress chip above it and the
@@ -2579,6 +2608,152 @@ function flagWindows(items) {
   });
 }
 function flagsAt(windows, t) { return windows.filter(w => t >= w.t0 && t < w.t1).map(w => w.x); }
+// A state change's note ends when the hand moves on: at the first step that starts at or after its moment (steps: the
+// caption's [{t0}]), never later than flagWindows lets it run, and never sooner than OV_MIN_SHOW_S after the moment.
+// Held a fixed 1.5s, a "stored in the drawer" note still showed while the hand reached for the next pen.
+function flagWindowsToNextStep(windows, steps) {
+  const starts = steps.map(s => timeOf(s.t0)).filter(t => t != null).sort((a, b) => a - b);
+  return windows.map(w => {
+    const t = w.t0 + FLAG_LEAD_S, next = starts.find(s => s >= t - 0.05);
+    return next == null ? w : {...w, t1: Math.min(w.t1, Math.max(next, t + OV_MIN_SHOW_S))};
+  });
+}
+
+// ---- the dock of notes over the footage: its slots (overlayDockGeometry) and which note holds which (overlayDockAssign)
+// Every note that comes and goes over the footage (a state change, a recovery, a sensor anomaly, a sensor finding) takes
+// one slot. The slots depend on the frame and on the episode's cards alone, never on which notes show, so a note never
+// moves, grows or shrinks while it shows, whatever comes or goes beside it. Each slot is as tall as the episode's
+// tallest card at the slot's width, so a card always shows every line it holds.
+const OV_SLOT_H = 70, OV_GAP = 8, OV_EDGE = 12, OV_MIN_W = 190, OV_MAX_W = 300;
+const OV_SHARE = 0.30, OV_BAND_W = 250, OV_FADE_MS = 160, OV_MIN_SHOW_S = 0.5;
+// Slots of width OV_MIN_W to OV_MAX_W filling the box r ({x, y, w, h}) row by row, at most n of them; heightAt(w) is
+// the height a slot of width w needs.
+function overlayDockGrid(r, n, heightAt) {
+  if (!r || n < 1) return [];
+  // as many columns as hold the most slots (a narrower column wraps its cards taller), the wider on a tie
+  let best = null;
+  for (let cols = Math.min(n, Math.floor((r.w + OV_GAP) / (OV_MIN_W + OV_GAP))); cols >= 1; cols--) {
+    const w = Math.min(OV_MAX_W, Math.floor((r.w - (cols - 1) * OV_GAP) / cols));
+    const h = Math.ceil(heightAt(w));
+    const rows = Math.floor((r.h + OV_GAP) / (h + OV_GAP));
+    const count = Math.min(n, rows * cols);
+    if (!best || count >= best.count) best = {cols, w, h, count};
+  }
+  const out = [];
+  if (!best) return out;
+  const {cols, w, h, count} = best;
+  for (let i = 0; i < count; i++)
+    out.push({x: r.x + (i % cols) * (w + OV_GAP), y: r.y + Math.floor(i / cols) * (h + OV_GAP), w, h});
+  return out;
+}
+// The slots for a frame g: {image: {l, t, w, h}, the drawn image in the cell's px; margins: [{x, y, w, h}], the empty
+// boxes beside, above or below the image inside the player, in the order to fill them; top and bottom: the first and
+// last y a column over the image may take (below the top row, above the caption's band or the controls); reserved:
+// the area of the image other boxes already cover; side: 'left' or 'right'; band: {x, top, w}, the strip under the
+// footage; most: the most notes the episode can show at once; heightAt(w): the height of its tallest card at width
+// w}. The notes take the margins first and cover none of the image. With no margin that holds a slot, a column runs
+// down one edge of the image, outside its middle third, keeping every box over the image to OV_SHARE of it. Every
+// note beyond those slots takes one in the band under the footage, so there is a slot for every note that can show.
+// Returns {mode: 'margin' | 'over' | 'band' | 'none', slots: [{x, y, w, h}], bandH}, the band's slots last.
+function overlayDockGeometry(g) {
+  const most = Math.max(0, Math.floor(g.most || 0));
+  if (!most) return {mode: 'none', slots: [], bandH: 0};
+  const heightAt = g.heightAt || (() => OV_SLOT_H);
+  const im = g.image || {}, W = im.w || 0, H = im.h || 0;
+  let slots = [], mode = 'band';
+  for (const r of g.margins || []) slots.push(...overlayDockGrid(r, most - slots.length, heightAt));
+  if (slots.length) mode = 'margin';
+  else if (W > 0 && H > 0) {
+    const w = Math.min(OV_MAX_W, Math.floor(W / 3) - OV_EDGE);
+    if (w >= OV_MIN_W) {
+      const h = Math.ceil(heightAt(w));
+      const y0 = Math.max(im.t + 8, g.top || 0), yEnd = Math.min(g.bottom ?? im.t + H, im.t + H);
+      const fit = Math.floor((yEnd - y0 + OV_GAP) / (h + OV_GAP));
+      const byArea = Math.floor((OV_SHARE * W * H - (g.reserved || 0)) / (w * h));
+      const n = Math.max(0, Math.min(fit, byArea, most));
+      const x = g.side === 'right' ? im.l + W - OV_EDGE - w : im.l + OV_EDGE;
+      slots = Array.from({length: n}, (_, i) => ({x, y: y0 + i * (h + OV_GAP), w, h}));
+      if (n) mode = 'over';
+    }
+  }
+  const rest = most - slots.length, band = g.band;
+  if (rest <= 0 || !band || !(band.w > 2 * OV_EDGE)) return {mode, slots, bandH: 0};
+  // the band's columns depend on its width alone, so a band that grows only gains rows
+  const cols = Math.max(1, Math.floor((band.w - 2 * OV_EDGE + OV_GAP) / (OV_BAND_W + OV_GAP)));
+  const w = Math.floor((band.w - 2 * OV_EDGE - (cols - 1) * OV_GAP) / cols), h = Math.ceil(heightAt(w));
+  const rows = Math.ceil(rest / cols);
+  for (let i = 0; i < rest; i++)
+    slots.push({x: band.x + OV_EDGE + (i % cols) * (w + OV_GAP), y: band.top + OV_GAP + Math.floor(i / cols) * (h + OV_GAP), w, h});
+  return {mode, slots, bandH: rows * (h + OV_GAP) + OV_GAP};
+}
+// The most notes that can show at once: each note is [key, t0, t1], and a note may stay OV_MIN_SHOW_S past its end
+// (overlayDockStep), so this counts the notes whose span, so extended, holds each moment a note starts.
+function overlayDockMost(spans) {
+  let most = 0;
+  for (const [, a] of spans) most = Math.max(most, spans.filter(([, b0, b1]) => b0 <= a && a < b1 + OV_MIN_SHOW_S).length);
+  return most;
+}
+// Which slot each showing note takes. prev: {key: slot} of the notes placed a moment ago; items: [{key, rank}] of the
+// notes that show now (a lower rank matters more); n: how many slots; prevMore: the slot "+N more" had a moment ago
+// (-1 for none). While the notes fit, every one shows; while there are more than slots, one slot holds "+N more", the
+// notes that matter most take the others and the rest wait in "+N more" in order of rank. A note keeps the slot it
+// had, and so does "+N more"; a new note takes the free slot nearest the top, and a new "+N more" the lowest one.
+// Returns {slot: {key: index}, more: [keys], moreSlot (-1 for none)}. The board never draws "+N more": placeSensors
+// adds slots before notes outnumber them, so `more` stays empty there.
+function overlayDockAssign(prev, items, n, prevMore = -1) {
+  const order = [...items].sort((a, b) => a.rank - b.rank || String(a.key).localeCompare(String(b.key)));
+  const over = order.length > n;
+  const chosen = order.slice(0, over ? Math.max(0, n - 1) : n);
+  const more = over && n > 0 ? order.slice(chosen.length).map(it => it.key) : [];
+  const taken = new Array(Math.max(0, n)).fill(null), slot = {};
+  for (const it of chosen) {
+    const s = prev[it.key];
+    if (s != null && s >= 0 && s < n && taken[s] == null) { taken[s] = it.key; slot[it.key] = s; }
+  }
+  let moreSlot = -1;
+  if (more.length) {
+    if (prevMore >= 0 && prevMore < n && taken[prevMore] == null) moreSlot = prevMore;
+    else for (let i = n - 1; i >= 0; i--) if (taken[i] == null) { moreSlot = i; break; }
+    taken[moreSlot] = '+more';
+  }
+  for (const it of chosen) {
+    if (slot[it.key] != null) continue;
+    const s = taken.indexOf(null);
+    taken[s] = it.key; slot[it.key] = s;
+  }
+  return {slot, more, moreSlot};
+}
+// One step of the dock, as the page takes it on every frame and every change of what shows. placed: Map key ->
+// {slot, rank, shownAt (the recording's time it came)} of the notes in the slots, updated in place, with the slot of
+// "+N more" as placed.moreSlot; showing: [{key, rank}] of the notes that show now; t: the recording's time; n: how many
+// slots. A note that has shown for less than OV_MIN_SHOW_S of the recording stays that long, so a label shorter than a
+// glance does not flicker (seeking back before it came lets it go at once). Returns the assignment
+// (overlayDockAssign) and {leaving: keys that left their slots, entering: keys new to a slot, held: keys kept by
+// OV_MIN_SHOW_S}. The page fades a note that leaves out where it stood, and one that enters in where it lands, so a
+// note that takes the slot of one leaving crossfades with it in place.
+function overlayDockStep(placed, showing, t, n) {
+  const items = [...showing], keys = new Set(items.map(i => i.key)), held = [];
+  for (const [key, p] of placed) {
+    if (!keys.has(key) && t >= p.shownAt && t - p.shownAt < OV_MIN_SHOW_S) {
+      items.push({key, rank: p.rank}); keys.add(key); held.push(key);
+    }
+  }
+  const prev = {};
+  for (const [key, p] of placed) prev[key] = p.slot;
+  const res = overlayDockAssign(prev, items, n, placed.moreSlot ?? -1);
+  placed.moreSlot = res.moreSlot;
+  const leaving = [], entering = [];
+  for (const [key, p] of [...placed]) if (res.slot[key] !== p.slot) { placed.delete(key); leaving.push(key); }
+  for (const it of items) {
+    const sl = res.slot[it.key];
+    if (sl == null || placed.has(it.key)) continue;
+    placed.set(it.key, {slot: sl, rank: it.rank, shownAt: t});
+    entering.push(it.key);
+  }
+  return {...res, items, leaving, entering, held};
+}
+// set by the open episode's dock (placeSensors): fades a removed sensor finding card out in its slot
+let ovRetireCard = null;
 // The caption's moments: the key events, the episode's goal and each task's completion. A task done at the episode's
 // goal is that goal, flagged once.
 function captionFlags(keyEvents, episodeGoalT, taskGoalTimes) {
@@ -6302,7 +6477,10 @@ function setupSensorEvidence(E, seek, on, inspectContact, d = null, file = null,
       if (stripKey !== key) {
         const retained = new Set(available.map(f => String(f.findingIndex)));
         for (const card of strip.querySelectorAll('[data-sensor-finding]'))
-          if (!retained.has(card.dataset.sensorFinding)) card.remove();
+          // the dock fades a card out where it stood (ovRetireCard) before it goes; without a dock it goes at once
+          if (!retained.has(card.dataset.sensorFinding)) {
+            if (typeof ovRetireCard === 'function' && ovRetireCard) ovRetireCard(card); else card.remove();
+          }
         for (const f of [...available].sort((a, b) => a.start - b.start || a.findingIndex - b.findingIndex)) {
           let card = strip.querySelector(`[data-sensor-finding="${f.findingIndex}"]`);
           if (!card) {
@@ -8034,12 +8212,24 @@ function renderEp(d, opts) {
   const mainIsScene = cameraPresentation(d, mainCam) === 'scene';
   const sensorBand = '<div class="sensor-evidence-band" id="sensor-evidence-band" hidden></div>';
   const bandAfterMain = isEgo || hasTop || mainIsScene || !sideCams.length;
-  const notesHtml = `
+  // the notes that come and go (a state change, a recovery) take the dock's slots over the footage (ovDockHtml); in
+  // the strip under a lone gripper camera they stay in the strip's flow with the caption
+  const toastsHtml = `
           <div class="state-toast" id="state-toast"></div>
-          <div class="recovery-overlay" id="recovery-overlay"></div>
+          <div class="recovery-overlay" id="recovery-overlay"></div>`;
+  const notesHtml = `${gripOnly ? toastsHtml : ''}
           <div class="video-overlay" id="video-overlay"></div>
           ${Q ? '<div class="score-chip" id="score-chip"></div>' : ''}
   `;
+  const hasSensorNotes = !!(evidence.insights.length || evidence.warnings.length || evidence.contacts.length
+    || evidence.moments.length);
+  const sensorNotesHtml = !hasSensorNotes ? '' : evidence.overlayFindings.length
+    ? '<div class="sensor-finding-group" id="grip-finding-overlay" role="group" aria-label="Sensor findings" hidden></div>'
+    : '<button type="button" class="sensor-overlay ov-card" id="sensor-overlay" aria-label="Inspect current tactile evidence"></button>';
+  const ovDockHtml = `<div class="sensor-overlay-stack ov-dock" id="ov-dock" aria-label="Notes on the footage"${
+    hasSensorNotes ? ' data-sensors' : ''}>${gripOnly ? '' : toastsHtml.replace(/class="(state-toast|recovery-overlay)"/g,
+    'class="$1 ov-card"')}${sensorNotesHtml}
+          </div>`;
   const mainCameraLabel = isEgo && !unshownCams(d).some(u => u.view === mainCam) ? ''
     : `<span class="cam-label" title="${esc(camLabel(mainCam))}">${esc(unshownCams(d).some(u => u.view === mainCam)
       && cameraPresentation(d, mainCam) === 'scene' ? 'scene' : camLabel(mainCam))}</span>`;
@@ -8063,9 +8253,7 @@ function renderEp(d, opts) {
             </div>
             <div class="th-r"></div>
           </div></div>` : `<div class="top-hud top-hud-scene" id="top-hud"><div class="top-hud-in">${mainCameraLabel}${progOverlayHtml}</div></div>`}
-          ${(evidence.insights.length || evidence.warnings.length || evidence.contacts.length || evidence.moments.length) ? `<div class="sensor-overlay-stack" id="sensor-overlay-stack" aria-label="Sensor findings">
-            ${evidence.overlayFindings.length ? '<div class="sensor-finding-group" id="grip-finding-overlay" role="group" aria-label="Sensor findings" hidden></div>' : '<button type="button" class="sensor-overlay" id="sensor-overlay" aria-label="Inspect current tactile evidence"></button>'}
-          </div>` : ''}
+          ${ovDockHtml}
           ${gripOnly ? '' : notesHtml}
         </div>
         ${bandAfterMain ? sensorBand : ''}
@@ -8214,6 +8402,7 @@ function renderEp(d, opts) {
     let dW = elW, dH = elW / ar;
     if (dH > elH) { dH = elH; dW = elH * ar; }
     frameKey = Math.round(dW) + 'x' + Math.round(dH);
+    if (exoCell.dataset.capPlan != null && exoCell.dataset.capPlan !== frameKey) delete exoCell.dataset.capPlan;
     if (exoCell.dataset.fitFrame != null && exoCell.dataset.fitFrame !== frameKey) {
       delete exoCell.dataset.fitFrame;
       exoCell.classList.remove('cap-below');
@@ -8390,7 +8579,7 @@ function renderEp(d, opts) {
     return goals.some(x => x.goal === 'episode') ? 'episode' : goals.length ? 'task' : null;
   }
   const stateChanges = (d.state_changes || []).filter(x => x.t_s != null).sort((a, b) => a.t_s - b.t_s);
-  const stateWindows = flagWindows(stateChanges);
+  const stateWindows = flagWindowsToNextStep(flagWindows(stateChanges), segWindows);
   function activeState(t) { return flagsAt(stateWindows, t).pop() || null; }
 
   const overlay = document.getElementById('video-overlay');
@@ -8400,10 +8589,20 @@ function renderEp(d, opts) {
   let _ovSig = null;
   function renderOverlay(t) {
     if (!overlay) return;
+    const c = captionAt(t);
+    if (!c) { if (_ovSig !== '') { _ovSig = ''; overlay.classList.remove('active', 'adv', 'waste', 'idle', 'none');
+      } return; }
+    if (c.sig === _ovSig) return;
+    _ovSig = c.sig;
+    overlay.innerHTML = c.html;
+    overlay.classList.remove('adv', 'waste', 'idle', 'none');
+    overlay.classList.add('active', c.cc);
+  }
+  // what the caption shows at t: its rows, the goal or task done, the key event, and the contribution its edge takes
+  function captionAt(t) {
     // one row, or one per side while a left and a right step both run (captionSteps)
     const rows = captionSteps(segWindows, t);
-    if (!rows.length) { if (_ovSig !== '') { _ovSig = ''; overlay.classList.remove('active', 'adv', 'waste', 'idle', 'none');
-      } return; }
+    if (!rows.length) return null;
     // the box's edge takes the contribution of the step that started last
     const ev = rows.reduce((a, s) => (s.t0 >= a.t0 ? s : a)).ev;
     const cc = contribClass(ev.contribution);
@@ -8413,27 +8612,64 @@ function renderEp(d, opts) {
     const kOc = k ? (k.outcome || '').toLowerCase() : '';
     const sig = [rows.map(s => (s.ev.event_idx != null ? s.ev.event_idx : s.ev.t_s)).join(','), cc, atEpisodeGoal,
       atTaskGoal, k ? k.label : '', kOc].join('|');
-    if (sig === _ovSig) return;
-    _ovSig = sig;
     const goalHtml = (atEpisodeGoal || atTaskGoal)
       ? `<div class="vo-goal"><span class="vo-goal-badge">&#10003; ${atTaskGoal && !atEpisodeGoal ? 'task done'
         : 'goal reached'}</span></div>` : '';
     const keyHtml = k ? `<div class="vo-key"><span class="vo-key-badge">&#9670; ${esc(keyKindName(k)
       || 'key event')}</span><span class="vo-key-label">${esc(k.label || '')}</span>${kOc
       ? `<span class="vo-key-outcome ${esc(kOc)}">${esc(kOc)}</span>` : ''}</div>` : '';
-    overlay.innerHTML = `
+    return {sig, cc, html: `
       ${goalHtml}
       ${keyHtml}
-      ${captionHtml(rows)}`;
-    overlay.classList.remove('adv', 'waste', 'idle', 'none');
-    overlay.classList.add('active', cc);
+      ${captionHtml(rows)}`};
   }
+  // The tallest and widest the caption gets over the whole episode, measured once per frame size on a hidden copy of
+  // it: every distinct caption the episode shows (a step, two sides at once, a key event, the goal) is drawn there.
+  // The caption's band is planned from it, so the caption never has to move when a taller one comes.
+  let _capMax = null;
+  function captionMax() {
+    const key = frameKey + '|' + (capEl ? capEl.style.maxWidth : '') + '|' + (exoCell ? exoCell.clientWidth : 0);
+    if (_capMax && _capMax.key === key) return _capMax;
+    const out = {key, h: 0, w: 0};
+    if (!capEl || !capEl.parentElement) return (_capMax = out);
+    const times = new Set();
+    for (const w of [...segWindows, ...captionWindows]) {
+      for (const t of [w.t0, w.t0 + 0.06, (w.t0 + w.t1) / 2, w.t1 - 0.06]) if (Number.isFinite(t)) times.add(t);
+    }
+    const seen = new Map();
+    for (const t of [...times].sort((a, b) => a - b)) {
+      const c = captionAt(t);
+      if (c && !seen.has(c.sig)) seen.set(c.sig, c);
+    }
+    const probe = capEl.cloneNode(false);
+    probe.removeAttribute('id');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.className = capEl.className.replace(/\b(adv|waste|idle|none)\b/g, '') + ' active';
+    const statik = getComputedStyle(capEl).position === 'static';
+    Object.assign(probe.style, {visibility: 'hidden', transition: 'none', pointerEvents: 'none', minHeight: '0'});
+    if (statik) Object.assign(probe.style, {position: 'absolute', left: '0', top: '0', bottom: 'auto', height: 'auto',
+      width: capEl.offsetWidth + 'px'});
+    capEl.parentElement.append(probe);
+    let n = 0;
+    for (const c of seen.values()) {
+      if (++n > 200) break;               // a very long episode: the first 200 distinct captions are plenty to size it
+      probe.innerHTML = c.html;
+      out.h = Math.max(out.h, probe.offsetHeight);
+      out.w = Math.max(out.w, probe.offsetWidth);
+    }
+    probe.remove();
+    return (_capMax = out);
+  }
+  // the caption's band over the footage, decided once per frame size (captionPlan): {over, top, area}
+  let capPlan = null;
 
   // the score chip shows a subgoal's execution while the caption's key event is that subgoal (activeKey, the caption's
   // own window), and the episode's execution and outcome while the caption shows the goal reached; beside a caption
   // about anything else (a contact, a grasp) it stays hidden
   // (it is first called while the page is still being wired, so it looks up what it needs itself)
   let _scSig = null, _subByT = null;
+  // whether the chip ever shows a score in this episode: the goal reached, or a subgoal's key event, with a score
+  const chipMoments = !!Q && (Q.execution != null || Q.outcome != null || subs.some(st => !st.goal && st.execution != null));
   // the chip stands as tall as the caption beside it, following the caption as it gains or loses a row
   if (globalThis._scoreChipObserver) globalThis._scoreChipObserver.disconnect();
   globalThis._scoreChipObserver = null;
@@ -8471,26 +8707,57 @@ function renderEp(d, opts) {
       chip.style.top = beside ? capEl.offsetTop + 'px' : '';
       return;
     }
-    const on = !!chip && chip.classList.contains('active');
+    // the chip's room beside the caption is kept for the whole episode once it has a score to show, so the caption
+    // never narrows or moves when the chip comes and goes
+    const on = !!chip && chipMoments;
     if (getComputedStyle(capEl).position === 'absolute') {
+      let chipH = 0, chipW = 0;
       if (chip) {
         chip.classList.remove('corner', 'under');
-        if (capEl.offsetHeight) {
-          chip.style.minHeight = capEl.offsetHeight + 'px';
-          chip.style.setProperty('--cap-h', capEl.offsetHeight + 'px');
+        const capH = capEl.classList.contains('active') ? capEl.offsetHeight : 0;
+        if (capH) {
+          chip.style.minHeight = capH + 'px';
+          chip.style.setProperty('--cap-h', capH + 'px');
         }
         const width = capEl.offsetParent ? capEl.offsetParent.clientWidth : 0;
-        const room = width - 2 * (chip.offsetLeft + chip.offsetWidth + 10);
+        const room = width - 2 * (chip.offsetLeft + Math.max(chip.offsetWidth, 84) + 10);
         const beside = on && room >= 200;
         capEl.style.maxWidth = beside ? room + 'px' : '';
         chip.classList.toggle('above', on && !beside);
+        if (on && !beside) chipH = 46;
+        if (on && beside) chipW = Math.max(chip.offsetWidth, 84) + 10;
       }
-      const fits = (!capEl.classList.contains('active') || clearOfTop(capEl)) && (!on || clearOfTop(chip));
-      if (fits || !exoCell) return;
-      exoCell.classList.add('cap-below');
-      exoCell.dataset.fitFrame = frameKey;
+      if (exoCell && exoCell.dataset.capPlan !== frameKey) {
+        // the caption stands over the footage only where its tallest stays out of the middle third of the image and
+        // clear of the top row; otherwise it sits below the footage for this frame size, its height kept
+        const m = captionMax();
+        const cs = getComputedStyle(exoCell), cr = exoCell.getBoundingClientRect();
+        const fx = k => parseFloat(cs.getPropertyValue(k)) || 0;
+        const imgT = fx('--fx-top'), imgH = cr.height - imgT - fx('--fx-bottom');
+        const bottom = imgT + imgH - (fx('--clear-controls') || 70);
+        const top = bottom - m.h - (chipH ? chipH + 6 : 0);
+        let hudBottom = imgT;
+        for (const el of [...exoCell.querySelectorAll('.top-hud .prog-overlay, .top-hud .cam-label, .top-hud .es-pov, '
+            + '.top-hud .es-hand'), progOverlay]) {
+          if (el && el.getBoundingClientRect().height > 0) hudBottom = Math.max(hudBottom, el.getBoundingClientRect().bottom - cr.top);
+        }
+        const over = imgH > 0 && m.h > 0 && top >= imgT + 2 * imgH / 3 && top >= hudBottom + 8;
+        exoCell.dataset.capPlan = frameKey;
+        capPlan = {over, top, area: over ? (m.w + chipW) * (bottom - top) : 0};
+        exoCell.classList.toggle('cap-below', !over && m.h > 0);
+        capEl.style.minHeight = !over && m.h > 0 ? m.h + 'px' : '';
+        if (!over) exoCell.dataset.fitFrame = frameKey;
+        ovGeo = null;
+        if (over || !m.h) return;
+      } else if (!exoCell || !exoCell.classList.contains('cap-below')) return;
     }
-    // the caption sits under the video, not over it: the chip keeps its own size in the corner over the footage
+    // the caption sits under the video, not over it, at the height of its tallest so nothing under it moves; the chip
+    // keeps its own size in the corner over the footage
+    if (getComputedStyle(capEl).position === 'static' && capEl.closest('.cam-cell') && !capEl.closest('.grip-strip')) {
+      const m = captionMax();
+      if (m.h) capEl.style.minHeight = m.h + 'px';
+      capPlan = {over: false, top: 0, area: 0};
+    }
     if (!chip) return;
     chip.style.minHeight = ''; capEl.style.maxWidth = ''; chip.classList.remove('above');
     if (chip.classList.contains('under')) return;
@@ -8504,23 +8771,47 @@ function renderEp(d, opts) {
       const controls = parseFloat(getComputedStyle(chip).getPropertyValue('--clear-controls')) || 70;
       chip.style.bottom = (Math.max(fx, below) + controls) + 'px';
     }
-    if (!on || !exoCell || clearOfTop(chip)) return;
+    if (!on || !exoCell || (clearOfTop(chip) && !chipReachesMiddle(chip))) return;
     chip.classList.remove('corner');
     chip.classList.add('under');
     chip.style.bottom = '';
     exoCell.dataset.fitFrame = frameKey;
   }
-  // whether a box drawn over the footage (the caption, the score chip) starts 8px or more below every box at the top of
-  // the image that shares its columns: the progress chip, the hands note, a state change and a recovery banner, each
-  // while it shows over the image. Boxes are measured where they are laid out, not where an entry transition has them
+  // whether a box drawn over the footage (the caption, the score chip) starts 8px or more below every box of the top row
+  // that shares its columns: the progress chip and the hands note. The notes that come and go keep to their own slots
+  // (overlayDockGeometry), so they never decide where the caption or the chip stands. Boxes are measured where they are laid out, not where an entry transition has them
   // now: the box from its offset in the cell, a note placeTop placed from the top it was given.
+  // whether the chip in the corner, at its tallest and widest (the goal's two rows when the episode has both scores),
+  // would reach the middle third of the image, where the hands and the objects are. On a small frame it then stands
+  // under the footage with the caption for the whole episode, never moving when its rows change.
+  function chipReachesMiddle(chip) {
+    if (!exoCell || !exoCell.contains(chip) || !chip.parentElement) return false;
+    // measured on the chip itself (its id carries its styles), holding its tallest rows and a score wider than any
+    // real one ("10.0") for the moment of the read
+    const row = k => `<span class="sc-k">${k}</span><span class="sc-v of10"><span class="sc-num">10.0</span>`
+      + '<span class="sc-den">10</span></span>';
+    const html = chip.innerHTML, had = chip.classList.contains('active');
+    chip.innerHTML = row('Execution') + (Q && Q.outcome != null ? row('Outcome') : '');
+    chip.classList.add('active');
+    const r = chip.getBoundingClientRect();
+    chip.innerHTML = html;
+    chip.classList.toggle('active', had);
+    const cs = getComputedStyle(exoCell), cr = exoCell.getBoundingClientRect();
+    const fx = k => parseFloat(cs.getPropertyValue(k)) || 0;
+    const L = cr.left + fx('--fx-left'), T = cr.top + fx('--fx-top');
+    const W = cr.right - fx('--fx-right') - L, H = cr.bottom - fx('--fx-bottom') - T;
+    if (!(W > 1 && H > 1)) return false;
+    const cw = Math.min(r.right, L + 2 * W / 3) - Math.max(r.left, L + W / 3);
+    const ch = Math.min(r.bottom, T + 2 * H / 3) - Math.max(r.top, T + H / 3);
+    return cw > 1 && ch > 1;
+  }
   function clearOfTop(el) {
     if (!exoCell || el.offsetParent !== exoCell) return true;
     const cr = exoCell.getBoundingClientRect(), r = el.getBoundingClientRect();
-    return [...exoCell.querySelectorAll('.prog-overlay, .es-hand, .state-toast, .recovery-overlay')].every(b => {
+    return [...exoCell.querySelectorAll('.prog-overlay, .es-hand')].every(b => {
       const s = getComputedStyle(b);
-      if (s.display === 'none' || s.visibility === 'hidden' || (s.position === 'static' && !b.closest('.top-hud'))
-        || !['prog-overlay', 'active', 'show'].some(c => b.classList.contains(c))) return true;
+      // the hands note counts while hidden too: it comes and goes, and the chip must not move when it does
+      if (s.display === 'none' || (s.position === 'static' && !b.closest('.top-hud'))) return true;
       const br = b.getBoundingClientRect(), placed = parseFloat(b.style.top);
       const bottom = Math.max(br.bottom - cr.top, Number.isFinite(placed) ? placed + br.height : -Infinity);
       return br.width < 0.5 || br.right <= r.left || br.left >= r.right || el.offsetTop >= bottom + 8;
@@ -8537,14 +8828,16 @@ function renderEp(d, opts) {
     if (sig === _scSig) return;
     _scSig = sig;
     if (!sig) { scoreChip.classList.remove('active'); fitCaptionBesideChip(); return; }
-    // the chip names what it scores: the episode at its goal, else the numbered subgoal the caption is on, each out of
-    // ten as the score boxes write it. A score that is missing is no row, and a chip with no score does not show
-    const row = (name, v) => v == null || !Number.isFinite(Number(v)) ? ''
-      : `<span class="sc-k">${name}</span><span class="sc-v of10"><span class="sc-num">${qNum(v)}</span>`
-        + `<span class="sc-den">10</span></span>`;
+    // the chip names the score it shows, out of ten as the score boxes write it: the episode's execution and outcome at
+    // its goal, else the execution of the subgoal the caption names beside it ("Subgoal 31" in the caption's badge).
+    // A bare "Subgoal 31  10/10" read as a count of subgoals. A score that is missing is no row, and a chip with no
+    // score does not show
+    const row = (name, v, title = '') => v == null || !Number.isFinite(Number(v)) ? ''
+      : `<span class="sc-k"${title ? ` title="${title}"` : ''}>${name}</span><span class="sc-v of10"><span `
+        + `class="sc-num">${qNum(v)}</span><span class="sc-den">10</span></span>`;
     const sub = subNo.get(Math.round((st || {}).end_s * 100));
     const rows = atGoal ? row('Execution', Q.execution) + row('Outcome', Q.outcome)
-      : row('Subgoal' + (sub ? ' ' + sub : ''), st.execution);
+      : row('Execution', st.execution, 'Subgoal' + (sub ? ' ' + sub : '') + ' execution, out of 10');
     if (!rows) { scoreChip.classList.remove('active'); fitCaptionBesideChip(); return; }
     scoreChip.innerHTML = rows;
     scoreChip.classList.add('active');
@@ -8606,20 +8899,22 @@ function renderEp(d, opts) {
   // ----- top-right toast: object state-changes (transient, sparse) -----
   const stateToast = document.getElementById('state-toast');
   let _stSig = null;
+  function stateCardHtml(sc) {
+    return `<div class="st-badge">state change</div>` +
+      `<div class="st-obj">${esc(sc.object || '')}</div>` +
+      `<div class="st-fromto"><span class="st-from">${esc(sc.from || '')}</span>` +
+      `<span class="st-arr">&#8594;</span><span class="st-to">${esc(sc.to || '')}</span></div>`;
+  }
   function renderState(t) {
     if (!stateToast) return;
     const sc = activeState(t);
     const sig = sc ? `${sc.t_s}|${sc.object}|${sc.from}|${sc.to}` : '';
     if (sig === _stSig) return;   // no change -> leave the DOM (and its transition) alone
     _stSig = sig;
-    if (!sc) { stateToast.classList.remove('active'); return; }
-    stateToast.innerHTML =
-      `<div class="st-badge">state change</div>` +
-      `<div class="st-obj">${esc(sc.object || '')}</div>` +
-      `<div class="st-fromto"><span class="st-from">${esc(sc.from || '')}</span>` +
-      `<span class="st-arr">&#8594;</span><span class="st-to">${esc(sc.to || '')}</span></div>`;
+    if (!sc) { stateToast.classList.remove('active'); placeSensors(); return; }
+    stateToast.innerHTML = stateCardHtml(sc);
     stateToast.classList.add('active');
-    placeTop();
+    placeSensors();
   }
 
   // ----- top-middle overlay: recovery, shown for the whole recovery period
@@ -8640,150 +8935,234 @@ function renderEp(d, opts) {
     hudObserver.observe(topHud);
     window._epCleanup.push(() => hudObserver.disconnect());
   }
+  // The corner control for depth stands under the top row; the dock's slots are measured again (the frame, the top
+  // row or the caption's band may have changed), and the caption and the score chip are fitted to the frame.
   function placeTop() {
     if (!exoCell) return;
     const cr = exoCell.getBoundingClientRect();
-    const below = c => c.getBoundingClientRect().bottom - cr.top + 8;
-    let top = 8;
-    const anchor = topHud || progOverlay;
-    if (anchor && stateToast && !stateToast.closest('.grip-strip')) {
-      top = below(anchor);
-      stateToast.style.top = Math.max(top, below(fsBtn || anchor)) + 'px';
-    }
-    if (recOverlay) {
-      for (const c of [progOverlay, stateToast]) {
-        if (c && (c === progOverlay || c.classList.contains('active'))) top = Math.max(top, below(c));
-      }
-      recOverlay.style.top = top + 'px';
-    }
-    // the caption and the score chip over the footage stay clear of the notes just placed (they move below the footage
-    // when they cannot), and the sensor cards fill the room left between them
-    fitCaptionBesideChip();
-    placeSensors();
-  }
-  function placeSensors() {
-    if (!exoCell) return;
-    const stack = document.getElementById('sensor-overlay-stack');
-    const band = document.getElementById('sensor-evidence-band');
-    const video = exoCell.querySelector('video');
-    if (stack) {
-      const loading = video && !(video.videoWidth && video.videoHeight) && !video.error;
-      stack.style.visibility = loading ? 'hidden' : '';
-      if (loading) {
-        if (band) { band.hidden = true; band.style.height = ''; }
-        return;
-      }
-    }
-    const cr = exoCell.getBoundingClientRect();
-    const floating = el => el && !el.closest('.grip-strip') && getComputedStyle(el).position !== 'static';
-    const visible = el => floating(el) && (el.classList.contains('active') || +getComputedStyle(el).opacity > .001);
-    const rect = el => {
-      const r = el.getBoundingClientRect();
-      const top = Number.isFinite(parseFloat(el.style.top)) ? cr.top + parseFloat(el.style.top) : r.top;
-      return {left: r.left, right: r.right, top: Math.min(top, r.top), bottom: Math.max(top + r.height, r.bottom)};
-    };
-    const occupied = [stateToast, recOverlay].filter(visible).map(rect);
     const depthControl = exoCell.querySelector('.cam-dp:not([hidden])');
     if (depthControl) {
       depthControl.style.top = '';
       const r = depthControl.getBoundingClientRect();
       const hudItems = topHud ? [...(topHud.querySelectorAll?.('.prog-overlay, .cam-label, .es-pov, .es-hand') || [])]
         : progOverlay ? [progOverlay] : [];
-      const hudBlocks = hudItems.filter(el => {
-        const s = getComputedStyle(el);
-        return s.visibility !== 'hidden' && +s.opacity > .001 && el.getBoundingClientRect().height > 0;
-      }).map(rect);
       let top = r.top;
-      for (const block of [...occupied, ...hudBlocks].sort((a, b) => a.top - b.top)) {
-        if (r.left < block.right && r.right > block.left && top < block.bottom + 8 && top + r.height > block.top - 8)
-          top = block.bottom + 8;
+      for (const el of hudItems) {
+        const s = getComputedStyle(el), b = el.getBoundingClientRect();
+        if (s.visibility === 'hidden' || +s.opacity <= .001 || b.height <= 0) continue;
+        if (r.left < b.right && r.right > b.left && top < b.bottom + 8 && top + r.height > b.top - 8) top = b.bottom + 8;
       }
       if (top > r.top) depthControl.style.top = top - cr.top + 'px';
     }
-    if (!stack) return;
-    const style = getComputedStyle(exoCell);
-    const imageTop = cr.top + (parseFloat(style.getPropertyValue('--fx-top')) || 0);
-    const imageBottom = cr.bottom - (parseFloat(style.getPropertyValue('--fx-bottom')) || 0);
-    const anchor = topHud || progOverlay;
-    const start = Math.max(imageTop + 8, anchor ? anchor.getBoundingClientRect().bottom + 8 : imageTop + 8);
-    const caption = exoCell.querySelector('#video-overlay');
-    const controls = parseFloat(style.getPropertyValue('--clear-controls')) || 70;
-    const end = Math.min(imageBottom - controls, visible(caption) ? rect(caption).top - 8 : imageBottom - controls);
-    const cards = [...stack.querySelectorAll('.sensor-finding-card, .sensor-overlay.active')];
-    if (!cards.length) {
-      if (band) { band.hidden = true; band.style.height = ''; }
-      stack.dataset.layout = 'overlay';
-      return;
-    }
-    const imageLeft = cr.left + (parseFloat(style.getPropertyValue('--fx-left')) || 0);
-    const imageRight = cr.right - (parseFloat(style.getPropertyValue('--fx-right')) || 0);
-    const positionCard = (card, left, top) => {
-      const firstPlacement = !card.style.left || !card.style.top;
-      if (firstPlacement) card.style.transition = 'none';
-      card.style.left = left + 'px';
-      card.style.top = top + 'px';
-      if (firstPlacement) {
-        // A new card starts in its assigned slot; retained cards move between slots.
-        card.getBoundingClientRect();
-        card.style.transition = '';
-      }
-    };
-    const occupiedAll = [...occupied, ...(depthControl ? [depthControl.getBoundingClientRect()] : [])];
-    const placements = [];
-    for (const card of cards) {
-      card.style.width = Math.max(0, Math.min(300, (imageRight - imageLeft - 36) / 2)) + 'px';
-      const size = card.getBoundingClientRect();
-      const sides = [imageLeft + 12, imageRight - size.width - 12];
-      if (d.viewer_presentation?.sensor_overlay_side === 'right') sides.reverse();
-      const previousLeft = cr.left + parseFloat(card.style.left);
-      const lanes = [...new Set([previousLeft, ...sides].filter(Number.isFinite))];
-      let placement = null;
-      for (const left of lanes) {
-        if (left < imageLeft + 12 - .1 || left + size.width > imageRight - 12 + .1) continue;
-        let top = start;
-        const blocks = [...occupiedAll, ...placements].filter(r => r.left < left + size.width && r.right > left)
-          .sort((a, b) => a.top - b.top);
-        for (const block of blocks) {
-          if (top + size.height <= block.top - 8) break;
-          if (top < block.bottom + 8) top = block.bottom + 8;
-        }
-        if (top + size.height <= end) {
-          placement = {left, top, right: left + size.width, bottom: top + size.height};
-          break;
-        }
-      }
-      if (!placement) break;
-      placements.push(placement);
-    }
-    if (placements.length === cards.length) {
-      if (band) { band.hidden = true; band.style.height = ''; }
-      cards.forEach((card, i) => {
-        positionCard(card, placements[i].left - cr.left, placements[i].top - cr.top);
-      });
-      stack.dataset.layout = 'overlay';
-      return;
-    }
-    // Reserve the actual band's space, including layouts with equal camera cells.
-    if (band) { band.hidden = false; band.style.height = '0px'; }
-    const br = band ? band.getBoundingClientRect() : cr;
-    const bandTop = band ? br.top - cr.top : cr.height;
-    const columns = br.width >= 500 ? 2 : 1;
-    const width = Math.max(0, (br.width - 24 - (columns - 1) * 8) / columns);
-    let y = bandTop + 8;
-    for (let i = 0; i < cards.length; i += columns) {
-      let height = 0;
-      for (let j = 0; j < columns && i + j < cards.length; j++) {
-        const card = cards[i + j];
-        card.style.width = width + 'px';
-        positionCard(card, br.left - cr.left + 12 + j * (width + 8), y);
-        height = Math.max(height, card.getBoundingClientRect().height);
-      }
-      y += height + 8;
-    }
-    if (band) band.style.height = y - bandTop + 'px';
-    stack.dataset.layout = 'attached';
-
+    fitCaptionBesideChip();
+    // the slots change only with the frame (its size, the cell's, the caption's band), never with what shows
+    const key = [frameKey, exoCell.clientWidth, exoCell.clientHeight, capPlan ? capPlan.top : ''].join('|');
+    if (key !== ovGeoKey) { ovGeoKey = key; ovGeo = null; }
+    placeSensors();
   }
+  // ----- the dock: the notes that come and go over the footage, each in a slot of its own -----
+  // overlayDockGeometry gives the slots of this frame and overlayDockAssign which note holds which. A note is placed
+  // once, in its slot, and fades in and out there; one that leaves the DOM (a sensor finding card the evidence code
+  // drops) is kept as a copy that fades out where it stood (ovRetireCard). Its slot stays held while it fades.
+  const ovDock = document.getElementById('ov-dock');
+  const ovSide = d.viewer_presentation?.sensor_overlay_side === 'right' ? 'right' : 'left';
+  // every card the episode can show, as [class, html], measured at a slot's width to size the slots (ovHeightAt)
+  const ovCards = [
+    ...stateChanges.map(sc => ['state-toast ov-card', stateCardHtml(sc)]),
+    ...recWindows.map(w => [`recovery-overlay ov-card${w.r.recovered === false ? ' failed' : ''}`, recoveryCardHtml(w.r)]),
+    ...(evidence.overlayFindings || []).map(f => [
+      `grip-finding-overlay sensor-finding-card${f.kind === 'quality' ? ' sensor-quality' : ''}`,
+      gripFindingStripHtml({...f, phase: 'Earlier'}, evidence.grip)]),
+    ...(evidence.overlayFindings.length ? [] : [...evidence.contacts, ...evidence.moments, ...(evidence.insights || [])]
+      .filter(e => e.priority >= 3).map(e => ['sensor-overlay ov-card', sensorEvidenceOverlayHtml(e)])),
+  ];
+  const ovHeights = new Map();
+  function ovHeightAt(w) {
+    if (ovHeights.has(w)) return ovHeights.get(w);
+    let h = OV_SLOT_H;
+    if (ovDock && ovCards.length) {
+      const probe = document.createElement('div');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.setProperty('--ov-w', w + 'px');
+      ovDock.append(probe);
+      for (const [cls, html] of ovCards) {
+        probe.className = cls + ' active ov-probe';
+        probe.innerHTML = html;
+        // the readings a finding card fills in as it plays, at their widest
+        for (const v of probe.querySelectorAll('[data-grip-mini-value]')) v.textContent = '-0.000';
+        for (const v of probe.querySelectorAll('[data-grip-mini-time]')) v.textContent = 'Video ' + fmtT(3599.9);
+        h = Math.max(h, Math.ceil(probe.getBoundingClientRect().height));
+      }
+      probe.remove();
+    }
+    ovHeights.set(w, h);
+    return h;
+  }
+  // the most notes this episode can show at once, so every one of them has a slot: each note's span, with a sensor
+  // finding's from its start to the later of its window's end and its own end
+  const ovMost = (() => {
+    const spans = [
+      ...stateWindows.map((w, i) => ['s' + i, w.t0, w.t1]),
+      ...recWindows.map((w, i) => ['r' + i, w.t0, w.t1]),
+    ];
+    if (evidence.overlayFindings.length) {
+      const ends = sensorFindingWindows(evidence);
+      for (const f of evidence.overlayFindings)
+        spans.push(['f' + f.findingIndex, f.start, Math.max(ends.get(f.findingIndex) ?? f.end, f.end)]);
+    }
+    // one note shows the sensor anomaly at a time, whichever it is
+    const anomaly = !evidence.overlayFindings.length && [...evidence.contacts, ...evidence.moments, ...(evidence.insights || [])]
+      .some(e => e.priority >= 3);
+    return overlayDockMost(spans) + (anomaly ? 1 : 0);
+  })();
+  let ovMostSeen = ovMost;
+  let ovGeo = null, ovGeoKey = '';
+  const ovPlaced = new Map();        // key -> {slot, rank, shownAt} (overlayDockStep)
+  const ovEls = new Map();           // key -> the note's element
+  window._epCleanup.push(() => { ovRetireCard = null; });
+  function ovGeometry() {
+    if (ovGeo) return ovGeo;
+    const none = {mode: 'none', slots: [], bandH: 0};
+    if (!exoCell || !ovDock) return none;
+    const band = document.getElementById('sensor-evidence-band');
+    const cr = exoCell.getBoundingClientRect(), cs = getComputedStyle(exoCell);
+    const fx = k => parseFloat(cs.getPropertyValue(k)) || 0;
+    const video = exoCell.querySelector('video');
+    const loaded = !video || (video.videoWidth && video.videoHeight) || video.error;
+    if (!loaded || !cr.width) return none;      // measured once the frame is known (layoutFrame calls placeTop)
+    const image = {l: fx('--fx-left'), t: fx('--fx-top')};
+    image.w = cr.width - image.l - fx('--fx-right');
+    image.h = cr.height - image.t - fx('--fx-bottom');
+    const controls = fx('--clear-controls') || 70;
+    // the column's edges, for the boxes at the top it must start under
+    const colW = Math.min(OV_MAX_W, Math.floor(image.w / 3) - OV_EDGE);
+    const colL = cr.left + (ovSide === 'right' ? image.l + image.w - OV_EDGE - colW : image.l + OV_EDGE);
+    let top = image.t + 8, reserved = 0;
+    const tops = [...(topHud ? topHud.querySelectorAll('.prog-overlay, .cam-label, .es-pov, .es-hand') : []),
+      progOverlay, fsBtn, exoCell.querySelector('.cam-dp:not([hidden])'), exoCell.querySelector(':scope > .hp-mode')];
+    for (const el of new Set(tops)) {
+      if (!el || !el.isConnected || el.closest('.grip-strip')) continue;
+      const s = getComputedStyle(el), b = el.getBoundingClientRect();
+      if (s.display === 'none' || s.visibility === 'hidden' || b.width < 1 || b.height < 1) continue;
+      if (el !== fsBtn && !el.closest('.cam-dp, .hp-mode')) reserved += b.width * b.height;
+      if (b.right > colL && b.left < colL + colW) top = Math.max(top, b.bottom - cr.top + 8);
+    }
+    // the empty boxes inside the player beside and above or below the drawn image: the side the run asks for, the
+    // other side, then above and below, each clear of the corner controls at its top and of the player's controls
+    const vr = video ? video.getBoundingClientRect() : cr;
+    const pv = {l: vr.left - cr.left, t: vr.top - cr.top, r: vr.right - cr.left, b: vr.bottom - cr.top};
+    const mBottom = pv.b - controls - 8;
+    const box = (x0, y0, x1, y1) => {
+      let y = y0;
+      for (const el of new Set(tops)) {
+        if (!el || !el.isConnected || el.closest('.grip-strip')) continue;
+        const s = getComputedStyle(el), b = el.getBoundingClientRect();
+        if (s.display === 'none' || s.visibility === 'hidden' || b.width < 1 || b.height < 1) continue;
+        if (b.right - cr.left > x0 && b.left - cr.left < x1 && b.top - cr.top < y + OV_SLOT_H) y = Math.max(y, b.bottom - cr.top + 8);
+      }
+      return {x: x0, y, w: x1 - x0, h: y1 - y};
+    };
+    const sides = {
+      left: box(pv.l + OV_EDGE, pv.t + OV_EDGE, image.l - OV_EDGE, mBottom),
+      right: box(image.l + image.w + OV_EDGE, pv.t + OV_EDGE, pv.r - OV_EDGE, mBottom),
+    };
+    const margins = [sides[ovSide], sides[ovSide === 'right' ? 'left' : 'right'],
+      box(pv.l + OV_EDGE, pv.t + OV_EDGE, pv.r - OV_EDGE, image.t - OV_EDGE),
+      box(pv.l + OV_EDGE, image.t + image.h + OV_EDGE, pv.r - OV_EDGE, mBottom)].filter(m => m.w > 0 && m.h > 0);
+    let bottom = image.t + image.h - controls - 8;
+    if (capPlan && capPlan.over) {
+      bottom = Math.min(bottom, capPlan.top - 8);
+      reserved += capPlan.area;
+    }
+    let bandBox = null;
+    if (band) {
+      band.hidden = false; band.style.height = '0px';
+      const br = band.getBoundingClientRect();
+      bandBox = {x: br.left - cr.left, top: br.top - cr.top, w: br.width};
+    }
+    const geo = overlayDockGeometry({image, margins, top, bottom, reserved, side: ovSide, band: bandBox, most: ovMostSeen,
+      heightAt: ovHeightAt});
+    // the band shows whenever it holds slots, also under a frame whose margins or edge hold the rest
+    if (band) {
+      band.hidden = !geo.bandH;
+      band.style.height = geo.bandH ? geo.bandH + 'px' : '';
+    }
+    ovDock.dataset.layout = geo.mode === 'band' ? 'attached' : 'overlay';
+    return (ovGeo = geo);
+  }
+  function ovPut(el, slot) {
+    el.style.left = slot.x + 'px';
+    el.style.top = slot.y + 'px';
+    el.style.setProperty('--ov-w', slot.w + 'px');
+    el.style.setProperty('--ov-h', slot.h + 'px');
+  }
+  function ovItems() {
+    const items = [];
+    const shows = el => el && el.closest('#ov-dock') && el.classList.contains('active');
+    if (shows(recOverlay)) items.push({key: 'recovery', el: recOverlay, rank: 0});
+    if (shows(stateToast)) items.push({key: 'state', el: stateToast, rank: 1});
+    if (shows(sensorOverlay)) items.push({key: 'sensor', el: sensorOverlay, rank: 2});
+    const group = document.getElementById('grip-finding-overlay');
+    if (group && !group.hidden) for (const c of group.querySelectorAll('[data-sensor-finding]'))
+      items.push({key: 'f' + c.dataset.sensorFinding, el: c, rank: c.querySelector('.gf-phase.is-now') ? 3 : 4});
+    return items;
+  }
+  // a note that leaves its slot fades out there as a copy no code reads again, so the note itself is free at once
+  function ovFadeOut(el, keep = false) {
+    if (!el || !el.classList.contains('ov-on')) { if (el) { el.classList.remove('ov-on'); el.classList.add('ov-unplaced'); } return; }
+    const ghost = keep ? el : el.cloneNode(true);
+    if (!keep) {
+      ghost.removeAttribute('id');
+      for (const x of ghost.querySelectorAll('[id]')) x.removeAttribute('id');
+      ovDock.append(ghost);
+      el.style.transition = 'none';
+      el.classList.remove('ov-on');
+      el.classList.add('ov-unplaced');
+      void el.offsetWidth;                       // hidden now, with no fade: its copy fades instead
+      el.style.transition = '';
+    } else ovDock.append(ghost);
+    ghost.removeAttribute('data-sensor-finding');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    ghost.classList.add('ov-ghost');
+    void ghost.offsetWidth;                      // the copy starts from the opacity it had, so it fades
+    ghost.classList.remove('ov-on');
+    setTimeout(() => ghost.remove(), OV_FADE_MS + 40);
+  }
+  function placeSensors() {
+    if (!exoCell || !ovDock) return;
+    let geo = ovGeometry();
+    const items = ovItems();
+    // more notes than slots (a finding opened by hand beside the ones showing): the band gains a row, its other slots
+    // stay where they are, and no note waits unseen
+    const now = vid ? vid.currentTime : 0, keys = new Set(items.map(it => it.key));
+    const need = items.length + [...ovPlaced].filter(([k, p]) => !keys.has(k) && now >= p.shownAt
+      && now - p.shownAt < OV_MIN_SHOW_S).length;
+    if (need > geo.slots.length && ovGeo) { ovMostSeen = need; ovGeo = null; geo = ovGeometry(); }
+    for (const it of items) ovEls.set(it.key, it.el);
+    const res = overlayDockStep(ovPlaced, items, vid ? vid.currentTime : 0, geo.slots.length);
+    for (const key of res.leaving) ovFadeOut(ovEls.get(key));
+    const shown = new Set();
+    for (const [key, p] of ovPlaced) {
+      const el = ovEls.get(key);
+      if (!el) continue;
+      ovPut(el, geo.slots[p.slot]);
+      el.classList.remove('ov-unplaced');
+      el.classList.add('ov-on');
+      shown.add(el);
+    }
+    for (const el of ovDock.querySelectorAll('.ov-card, .sensor-finding-card')) {
+      if (shown.has(el) || el.classList.contains('ov-ghost') || el.classList.contains('ov-probe')) continue;
+      el.classList.remove('ov-on');
+      el.classList.add('ov-unplaced');
+    }
+  }
+  // a sensor finding card the evidence code drops fades out where it stood
+  ovRetireCard = card => {
+    const key = 'f' + card.dataset.sensorFinding;
+    if (ovDock && ovPlaced.has(key)) { ovPlaced.delete(key); ovEls.delete(key); ovFadeOut(card, true); }
+    else card.remove();
+  };
   let topPlacementFrame = 0;
   function scheduleTopPlacement() {
     if (topPlacementFrame) cancelAnimationFrame(topPlacementFrame);
@@ -8794,6 +9173,29 @@ function renderEp(d, opts) {
   }
   let _recSig = null;
   window._epCleanup.push(() => { if (topPlacementFrame) cancelAnimationFrame(topPlacementFrame); });
+  function recoveryCardHtml(r) {
+    const failed = r.recovered === false;
+    // The badge carries the outcome so there is no contradictory "recovery:
+    // not recovered". A failed attempt reads "failed recovery" (red); a
+    // successful one keeps "recovery" + a green "recovered at" pill.
+    const badge = failed
+      ? `<span class="ro-badge failed">&#10007; failed recovery</span>`
+      : `<span class="ro-badge">&#8635; recovery</span>`;
+    const status = r.recovered === true
+      ? `<span class="ro-status ok">recovered${r.recoveredAt != null ? ' at ' + fmtT(r.recoveredAt) : ''}</span>`
+      : '';
+    // If it recovered, the meaningful field is what it actually DID; the ideal
+    // "how to fix" prescription only makes sense for a failure never recovered.
+    // Never show both (a successful recovery does not need a prescription).
+    const detail = r.recovered === true
+      ? (r.correction ? `<div class="ro-fix"><span class="ro-fix-badge">did</span> <span `
+        + `class="ro-fix-text">${esc(r.correction)}</span></div>` : '')
+      : (r.howToFix ? `<div class="ro-fix"><span class="ro-fix-badge">how to fix</span> <span `
+        + `class="ro-fix-text">${esc(r.howToFix)}</span></div>` : '');
+    return `<div class="ro-row">${badge}${status}</div>` +
+      `<div class="ro-fail">${esc(r.failure || '')}</div>` +
+      detail;
+  }
   function renderRecovery(t) {
     if (!recOverlay) return;
     let w = null;
@@ -8801,38 +9203,16 @@ function renderEp(d, opts) {
     const sig = w ? `${w.r.failureT}|${w.r.recovered}|${w.r.recoveredAt}` : '';
     if (sig !== _recSig) {
       _recSig = sig;
-      if (!w) { recOverlay.classList.remove('active'); }
+      if (!w) { recOverlay.classList.remove('active'); placeSensors(); }
       else {
         const r = w.r;
         const failed = r.recovered === false;
-        // The badge carries the outcome so there is no contradictory "recovery:
-        // not recovered". A failed attempt reads "failed recovery" (red); a
-        // successful one keeps "recovery" + a green "recovered at" pill.
-        const badge = failed
-          ? `<span class="ro-badge failed">&#10007; failed recovery</span>`
-          : `<span class="ro-badge">&#8635; recovery</span>`;
-        const status = r.recovered === true
-          ? `<span class="ro-status ok">recovered${r.recoveredAt != null ? ' at ' + fmtT(r.recoveredAt) : ''}</span>`
-          : '';
-        // If it recovered, the meaningful field is what it actually DID; the ideal
-        // "how to fix" prescription only makes sense for a failure never recovered.
-        // Never show both (a successful recovery does not need a prescription).
-        const detail = r.recovered === true
-          ? (r.correction ? `<div class="ro-fix"><span class="ro-fix-badge">did</span> <span `
-            + `class="ro-fix-text">${esc(r.correction)}</span></div>` : '')
-          : (r.howToFix ? `<div class="ro-fix"><span class="ro-fix-badge">how to fix</span> <span `
-            + `class="ro-fix-text">${esc(r.howToFix)}</span></div>` : '');
-        recOverlay.innerHTML =
-          `<div class="ro-row">${badge}${status}</div>` +
-          `<div class="ro-fail">${esc(r.failure || '')}</div>` +
-          detail;
+        recOverlay.innerHTML = recoveryCardHtml(r);
         recOverlay.classList.toggle('failed', failed);
         recOverlay.classList.add('active');
       }
     }
-    // reposition every active frame (the top-corner chips it sits below come and
-    // go independently); the CSS `top` transition turns each move into a slide.
-    if (w) placeTop();
+    if (w) placeSensors();
   }
 
   // ----- dense feed: highlight + auto-scroll the active row -----
@@ -8963,7 +9343,6 @@ function renderEp(d, opts) {
   let tcWire = null;            // the Touch lane and its card (setupTouch), on an episode with contacts
   evidenceWire = setupSensorEvidence(evidence, seek, on, (k, t) => { if (tcWire) tcWire.inspect(k, t); }, d, _activeFile, () => {
     placeSensors();
-    scheduleTopPlacement();
   }, vid, () => {
     const t = presentation ? presentation.time() : null;
     // The shown frame's capture time decides what the sensor cards show, playing or paused.
@@ -8972,18 +9351,8 @@ function renderEp(d, opts) {
   window._epCleanup.push(() => evidenceWire.dispose());
   const syncEvidence = t => {
     evidenceWire.sync(t);
-    if ((sensorOverlay && sensorOverlay.classList.contains('active'))
-      || (gripFindingOverlay && !gripFindingOverlay.hidden)) {
-      placeSensors();
-      scheduleTopPlacement();
-    }
+    placeSensors();
   };
-  // Paused seeks can measure an approved overlay midway through its transition.
-  // Reclaim its final safe gap without changing that overlay's animation.
-  if (exoCell) on(exoCell, 'transitionend', event => {
-    if (event.target === stateToast || event.target === recOverlay
-      || event.target === exoCell.querySelector('#video-overlay')) scheduleTopPlacement();
-  });
   // the busiest flagged moment, for the layout check (?check=layout): the goal, else the last key event, where the
   // caption, the goal badge, the score chip and a state change can all show at once
   window._layoutAt = t => {
@@ -8999,9 +9368,8 @@ function renderEp(d, opts) {
   // so the layout check draws the overlays at each of them
   window._layoutMoments = () => [...new Set([...keyEvents.map(k => k.t_s), episodeGoalT, ...taskGoalTimes,
     ...(d.state_changes || []).map(x => x.t_s)].map(timeOf).filter(t => t != null))].sort((a, b) => a - b);
-  // once their transitions end, the boxes that fit themselves to others are fitted again at once, as the observers
-  // that keep them fitted in playback would on the next frame (a browser on virtual time may draw no frame): placeTop
-  // places the notes at the top of the image, then fits the caption and the score chip to them
+  // the boxes fitted to the frame are fitted again at once, as the observers that keep them fitted in playback would on
+  // the next frame (a browser on virtual time may draw no frame)
   window._layoutSettle = () => placeTop();
   function syncAll(t) {
     if (vid) {
@@ -9911,7 +10279,8 @@ function layoutDefects(folds, overlaysOnly = false) {
   // the progress chip, the hands note) never cover one another: each pair that is shown is measured, and any overlap
   // is a defect, by how far the two boxes run into each other.
   const overlays = [...document.querySelectorAll('.video-overlay, .score-chip, .state-toast, .recovery-overlay, '
-    + '.prog-overlay, .es-hand')].filter(el => !isHidden(el) && el.getBoundingClientRect().width > 0.5);
+    + '.prog-overlay, .es-hand, .sensor-finding-card, .sensor-overlay')]
+    .filter(el => !isHidden(el) && el.getBoundingClientRect().width > 0.5);
   for (let i = 0; i < overlays.length; i++) {
     for (let j = i + 1; j < overlays.length; j++) {
       const a = overlays[i].getBoundingClientRect(), b = overlays[j].getBoundingClientRect();
@@ -9945,6 +10314,42 @@ function layoutDefects(folds, overlaysOnly = false) {
     const r = el.getBoundingClientRect(), over = r.bottom - (frameBottom - controls);
     if (over > 1 && r.top < frameBottom) note(el, "covers the video player's controls", over,
       (el.textContent || '').trim().slice(0, 80));
+  }
+  // and together they keep to the overlay's limits on the main camera (overlayDockGeometry): every box drawn over the
+  // image covers at most 30% of it, and none reaches into its middle third, where the hands and the objects are
+  for (const cell of document.querySelectorAll('.cam-cell.cam-exo')) {
+    const cr = cell.getBoundingClientRect(), fx = k => parseFloat(cs(cell).getPropertyValue(k)) || 0;
+    const L = cr.left + fx('--fx-left'), T = cr.top + fx('--fx-top');
+    const W = cr.right - fx('--fx-right') - L, H = cr.bottom - fx('--fx-bottom') - T;
+    if (!(W > 1 && H > 1) || !cell.querySelector('video')) continue;
+    let covered = 0;
+    for (const el of overlays) {
+      if (el.closest('.cam-cell') !== cell || cs(el).position === 'static') continue;
+      const r = el.getBoundingClientRect();
+      const w = Math.min(r.right, L + W) - Math.max(r.left, L), h = Math.min(r.bottom, T + H) - Math.max(r.top, T);
+      if (w <= 1 || h <= 1) continue;
+      covered += w * h;
+      const cw = Math.min(r.right, L + 2 * W / 3) - Math.max(r.left, L + W / 3);
+      const ch = Math.min(r.bottom, T + 2 * H / 3) - Math.max(r.top, T + H / 3);
+      if (cw > 1 && ch > 1) note(el, 'covers the middle of the footage', Math.min(cw, ch),
+        (el.textContent || '').trim().slice(0, 80));
+    }
+    if (covered > 0.30 * W * H + 1) note(cell, 'overlays cover more than 30% of the footage',
+      Math.round(100 * covered / (W * H)), '');
+  }
+  // and every note on the footage shows all it holds: no line hidden, clamped or cut with an ellipsis, nothing past its
+  // slot's bottom, and no "+N more" holding notes back
+  for (const card of document.querySelectorAll('.ov-dock .ov-on:not(.ov-ghost)')) {
+    const cr = card.getBoundingClientRect();
+    if (card.scrollHeight > card.clientHeight + 1) note(card, 'cuts off its text', card.scrollHeight - card.clientHeight,
+      (card.textContent || '').trim().slice(0, 80));
+    for (const el of card.querySelectorAll('*')) {
+      if (el.closest('[aria-hidden="true"], svg, [visibility="hidden"]') || !(el.textContent || '').trim()) continue;
+      const s = cs(el), r = el.getBoundingClientRect();
+      const gone = s.display === 'none' || s.visibility === 'hidden' || r.height < 1
+        || (el.scrollWidth > el.clientWidth + 1 && s.overflowX === 'hidden') || r.bottom > cr.bottom + 1;
+      if (gone && !el.closest('[hidden]')) { note(card, 'hides part of its text', 1, (el.textContent || '').trim().slice(0, 80)); break; }
+    }
   }
   // the page's left column starts on one vertical line: the title, the board totals and the rail's heading all begin
   // at the shared gutter (--page-pad). The totals once kept a 10px padding of their own at wide widths and sat 6px
