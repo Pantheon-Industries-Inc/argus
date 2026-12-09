@@ -282,6 +282,23 @@ def add_issue(ctx: dict, kind: str, what: str, camera: str | None = None, signal
 ARCHIVE_RE = re.compile(r"\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?|tar\.xz|txz)$", re.I)
 UNPACK_MAX_BYTES = int(float(os.environ.get("UPLOAD_UNPACK_MAX_GB", 40)) * 1e9)
 UNPACK_MAX_FILES = int(os.environ.get("UPLOAD_MAX_FILES", 20000))
+# free disk an unpack always leaves on the volume it writes to (Data Review passes its own reserve); an upload unpacks
+# at most to what the volume has free above it, so a small archive that expands far past its size never fills a disk
+UNPACK_MIN_FREE = int(float(os.environ.get("UPLOAD_UNPACK_MIN_FREE_GB", 5)) * 1e9)
+UNPACK_RECHECK = 256 << 20         # free space is read again after this many bytes, for other writers on the volume
+
+
+def _free_bytes(where: Path) -> int:
+    import shutil
+    where = Path(where)
+    while not where.exists() and where != where.parent:
+        where = where.parent
+    return shutil.disk_usage(where).free
+
+
+def _short_of_disk(name: str) -> "UnpackLimit":
+    return UnpackLimit(f"{name} unpacks to more than the disk has room for right now, so it was not unpacked. Please "
+                       "try again later.")
 
 
 def _member_parts(name: str) -> list[str] | None:
@@ -608,6 +625,24 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
         archives = [p for p in files_under(root) if ARCHIVE_RE.search(p.name)]
         base_of = {a: a.parent for a in archives}
     notes, total, count, depth = [], 0, 0, {a: 0 for a in archives}
+    # the bytes this upload may unpack: its own ceiling, or what the volume has free above its reserve when that is less
+    volume = Path(dest) if root.is_file() else root
+    room = _free_bytes(volume) - UNPACK_MIN_FREE
+    limit = min(UNPACK_MAX_BYTES, room)
+    checked = 0
+
+    def over(name: str, n: int) -> None:
+        # n bytes unpacked so far, this member's included: past the upload's ceiling, past the room the volume had,
+        # or (read again every UNPACK_RECHECK bytes) the volume now holding less than its reserve
+        nonlocal checked
+        if n > UNPACK_MAX_BYTES:
+            raise UnpackLimit(f"{name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+        if n > limit:
+            raise _short_of_disk(name)
+        if n - checked >= UNPACK_RECHECK:
+            checked = n
+            if _free_bytes(volume) < UNPACK_MIN_FREE:
+                raise _short_of_disk(name)
     for a in archives:                          # grows as archives inside archives are unpacked
         # Everything an archive does on the filesystem is inside its own boundary, and everything a member does inside
         # the member's, so a path the filesystem refuses (too long for it, not writable) costs that archive or member
@@ -641,6 +676,14 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                 # a member whose name is refused is never written, but it still had to be read, so it counts
                 raise UnpackLimit(f"{a.name} holds more than one upload can: at most {UNPACK_MAX_FILES:,} files "
                                  f"and {UNPACK_MAX_BYTES / 1e9:.0f} GB unpacked")
+            # what the archive declares, before a byte is written; what each member really yields is counted again
+            # while it streams (over), so one that declares less than it holds stops at the same limit
+            declared = total + sum(m[1] for m in members) + sum(u[2] for u in unverified)
+            if declared > UNPACK_MAX_BYTES:
+                raise UnpackLimit(f"{a.name} holds more than one upload can: at most {UNPACK_MAX_FILES:,} files "
+                                  f"and {UNPACK_MAX_BYTES / 1e9:.0f} GB unpacked")
+            if declared > limit:
+                raise _short_of_disk(a.name)
             members = [m for m in members if not any(hidden_part(x) for x in m[0])]
             tops = {m[0][0] if len(m[0]) > 1 else "" for m in members}
             base = base_of[a] if len(tops) == 1 and "" not in tops else base_of[a] / ARCHIVE_RE.sub("", a.name)
@@ -669,8 +712,7 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                     with opener() as src, target.open('xb') as dst:
                         while buf := src.read(1 << 20):
                             got += len(buf)
-                            if total + got > UNPACK_MAX_BYTES:
-                                raise UnpackLimit(f"{a.name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+                            over(a.name, total + got)
                             dst.write(buf)
                 except UnpackLimit:
                     raise
@@ -721,8 +763,7 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                                 if not buf:
                                     break
                                 got += len(buf)
-                                if total + got > UNPACK_MAX_BYTES:
-                                    raise UnpackLimit(f"{a.name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+                                over(a.name, total + got)
                                 dst.write(buf)
                         tmp.replace(target)
                         tmp = None
