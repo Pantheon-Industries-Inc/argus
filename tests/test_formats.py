@@ -5406,3 +5406,20 @@ def test_a_handheld_camera_is_mounted_however_its_name_is_written(name):
     # while HandHeld (hand and held) still did; a handheld camera is held in the hand, so it is mounted
     assert f.is_mount_named(name)
     assert f.mounted_side("handheld_left") == "left"
+
+
+def test_an_episode_with_data_but_no_video_is_named_through_a_linked_root():
+    """inside() gives resolved paths while a dataset's root stays as the caller named it, so the two differ when the
+    upload's path holds a link: Modal mounts its jobs volume at /data/jobs, a link to /__modal/volumes/<id>. Naming a
+    packed v3 episode whose data file came and whose video did not (a part of lerobot/droid_1.0.1) then raised
+    "is not in the subpath of" as the uploader's error."""
+    camera = 'observation.images.cam_high'
+    with tempfile.TemporaryDirectory() as t:
+        real = Path(t) / 'volume'
+        _episode_row_upload(real / 'J' / 'upload', 'v3', {f'videos/{camera}/file_index': 1})
+        (Path(t) / 'jobs').symlink_to(real)
+        up = Path(t) / 'jobs' / 'J' / 'upload'
+        rep = f.convert(up, 'teleop_arms', up.parent / 'episodes', 'ds', 1e6)
+        named = [m for m in rep['missing'] if 'data file but no video' in m]
+        assert len(named) == 1 and 'data/chunk-000/file-000.parquet' in named[0], rep['missing']
+        assert len(rep['episodes']) == 1
