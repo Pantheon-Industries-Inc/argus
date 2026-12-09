@@ -252,5 +252,8 @@
  "tests/test_spatial_relation_export.py": 0.3,
  "tests/test_step_phrase.py": 0.3,
  "tests/test_naming_colour_and_lookalikes.py": 0.3,
- "tests/test_motion_direction_frame.py": 0.3
+ "tests/test_motion_direction_frame.py": 0.3,
+ "tests/test_selection_cache.py": 1.5,
+ "tests/test_short_detail_views.py": 2.0,
+ "tests/test_tactile_grid_cells.py": 2.5
 }
