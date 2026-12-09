@@ -2594,6 +2594,9 @@ async function retryFrameImage(image) {
 
 function isNullish(v) { return v == null || (typeof v === 'string' && v.toLowerCase() === 'null'); }
 function fmtT(t) { return Number.isFinite(t) ? t.toFixed(1) + 's' : '-'; }
+// a flag a camera clock placed before the main camera's first frame (labels saved before checks/capture_qc.py clock()
+// placed it at the start) is shown and seeks at the start of the timeline
+function atStart(t) { const n = parseFloat(t); return Number.isFinite(n) ? Math.max(0, n) : t; }
 
 // Every moment the video flags over its caption (a key event, the goal reached, a task done) and every state change
 // in its toast keeps one clock: it shows from FLAG_LEAD_S before its moment until the next later moment of the same
@@ -8062,7 +8065,7 @@ function renderEp(d, opts) {
     + `title="${esc(x.verified_note || '')}">${x.verified_by === 'check' ? 'confirmed by a deterministic check'
       : 'checked on the frames'}</span>`;
   const issueRows = (list, key) => byCount(list).map(x => {
-      const t = (x.t_s != null && !isNaN(parseFloat(x.t_s))) ? x.t_s : null;
+      const t = (x.t_s != null && !isNaN(parseFloat(x.t_s))) ? atStart(x.t_s) : null;
       const severity = String(x.severity || '').trim().toLowerCase();
       const rated = ['low', 'medium', 'high'].includes(severity);
       const minor = rated && !countsIssue(x);
@@ -8129,13 +8132,13 @@ function renderEp(d, opts) {
   const cqc = (d.dataset_checks || {}).capture_qc || null;
   const cqFlags = cqc ? (cqc.flags || []).filter(f => f && f.title) : [];
   const cqHtml = cqFlags.length ? `
-    <div class="info-block di-block">${cqFlags.map(f => `<div class="di-row high"${f.t_s != null ? ` data-t="${esc(f.t_s)}"`
+    <div class="info-block di-block">${cqFlags.map(f => `<div class="di-row high"${f.t_s != null ? ` data-t="${esc(atStart(f.t_s))}"`
       : ''}>
       <span class="di-sev">check</span>
       <div class="di-body">
         <div class="di-issue">${esc(f.title)}</div>
         <div class="di-tags"><span class="di-cat">${esc(((cqc.checks || []).find(c => c.check === f.check) || {}).name
-          || tagName(f.check || '', 'data_issues'))}</span>${f.t_s != null ? `<span class="di-t">@ ${esc(fmtT(f.t_s))}`
+          || tagName(f.check || '', 'data_issues'))}</span>${f.t_s != null ? `<span class="di-t">@ ${esc(fmtT(atStart(f.t_s)))}`
           + `</span>` : ''}${f.camera ? `<span class="di-cat">${esc(f.camera)}</span>` : ''}</div>
         ${f.evidence ? `<div class="di-ev">${esc(f.evidence)}</div>` : ''}
       </div></div>`).join('')}</div>` : '';

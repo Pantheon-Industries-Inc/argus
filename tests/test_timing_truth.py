@@ -190,3 +190,19 @@ def test_browser_placement_vocabulary_matches_native_for_all_kinds():
     run = subprocess.run(['node', '-e', src[start:end] + '\nconsole.log(JSON.stringify(' + json.dumps(values)
                           + '.map(placementText)));'], capture_output=True, text=True, check=True)
     assert json.loads(run.stdout) == [signal_alignment.placement_text(v) for v in values]
+
+
+def test_a_camera_clock_gap_before_the_main_camera_starts_is_placed_at_the_start(tmp_path):
+    """Staging, release 3: a wrist camera that started 0.28s before the head camera lost frames in that lead, and the
+    board listed the gap "@ -0.2s", before the timeline, where nobody can seek to it."""
+    feats = capture_qc.extract(native_recording(tmp_path))
+    ep = feats['ep']
+    ep['recorded_times'] = {v: np.asarray(a, dtype=np.float64).copy() for v, a in ep['times'].items()}
+    anchor = capture_qc.me.anchor(ep)
+    other = next(v for v in capture_qc.me.views(ep) if v != anchor)
+    start = float(ep['recorded_times'][anchor][0])
+    ep['recorded_times'][other][:2] -= 0.6        # two frames 0.6s early, then 0.7s with none
+    events = capture_qc.assess(feats)['checks']['native_camera_timestamp_gap']['events']
+    assert len(events) == 1 and events[0]['camera'] == other
+    assert events[0]['t_s'] == round(start, 2)
+    assert "at -0.50s, before the main camera's first frame" in events[0]['evidence']
