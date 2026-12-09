@@ -6921,7 +6921,8 @@ def lerobot_image_depth(ep, ctx, root, df, signals, *, anchor_times=None, image_
 
 def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None, row=None):
     signals = recorded_signals(df, set(used) | set(root.get('image_depths') or []), n, root['features'])
-    lerobot_audio(signals, root, row or {}, n, float(ctx.get("fps") or 30.0), anchor_times=anchor_times)
+    fps = float(episode_fps(ctx, times=anchor_times, default=None)[0] or declared_fps(root) or 30.)
+    lerobot_audio(signals, root, row or {}, n, fps, anchor_times=anchor_times)
     return lerobot_image_depth(ep, ctx, root, df, signals, anchor_times=anchor_times)
 
 
