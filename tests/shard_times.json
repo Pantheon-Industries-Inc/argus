@@ -128,6 +128,7 @@
  "tests/test_large_chunk_index.py": 0.1,
  "tests/test_layout_fits.py": 31.0,
  "tests/test_left_out_is_named.py": 0.6,
+ "tests/test_length_text.py": 0.3,
  "tests/test_lerobot_describe.py": 2.0,
  "tests/test_lerobot_export.py": 0.6,
  "tests/test_lerobot_metadata_inspection.py": 2.0,

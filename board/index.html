@@ -4038,7 +4038,7 @@ function buildIssueFilter(ds) {
     'left_only'], ['Only the right hand out of view', 'right_only']]) {
     const p = 100 * handsOut[key];
     overview.push([name, '__hands_' + key + '__', eps.filter(e => ((e.hands_out || {})[key + '_s'] || 0) > 0).length, '',
-      `${p === 0 ? '0' : p < 1 ? p.toFixed(2) : p.toFixed(1)}% of ${(handsOut.seconds / 3600).toFixed(1)}h with per-hand labels`]);
+      `${p === 0 ? '0' : p < 1 ? p.toFixed(2) : p.toFixed(1)}% of ${lengthText(handsOut.seconds)} with per-hand labels`]);
   }
   groups.push({key: 'overview', title: 'Overview', items: overview});
   if (tagCounts.size) groups.push({key: 'review', title: 'Why on this board',
@@ -4313,6 +4313,10 @@ function fmtHours(sec) { const h = sec / 3600; return h >= 100 ? h.toFixed(0) : 
 // under an hour (an uploader's few episodes) the length reads in minutes, never as 0.0 h
 function fmtSpan(sec, long) {
   return sec < 3600 ? [(sec / 60).toFixed(1), long ? 'minutes' : 'min'] : [fmtHours(sec), long ? 'hours' : 'h'];
+}
+// a length in the unit that keeps its digits: 40s, 12.5min, 3.2h (a 40s upload's share read "48.2% of 0.0h")
+function lengthText(sec) {
+  return sec < 59.5 ? `${Math.round(sec)}s` : sec < 3600 ? `${(sec / 60).toFixed(1)}min` : `${fmtHours(sec)}h`;
 }
 function sumDur(list) { return list.reduce((a, e) => a + (e.duration_s || 0), 0); }
 // the share of the labelled hours with both hands, only the left and only the right out of frame, over the episodes
