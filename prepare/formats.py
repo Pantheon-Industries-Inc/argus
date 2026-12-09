@@ -2469,6 +2469,78 @@ def state_layout(dims: int, rig: str, names: list[str] | None = None, *, value_r
     return "none", unknown
 
 
+# An arm of five joints and a gripper (SO-100, SO-101 and Koch name theirs shoulder_pan, shoulder_lift, elbow_flex,
+# wrist_flex, wrist_roll and gripper) joins the checks in their layout of six joints and a gripper per arm: a sixth joint
+# column, named ABSENT_JOINT and held at 0 wherever the arm has a reading, goes after its fifth joint. A joint held still
+# never moves, so it adds no motion, no still-span range and no finding; the contract names it and records where it went.
+ABSENT_JOINT = "absent_joint"
+FIVE_JOINT_WIDTH = 6               # five joints and a gripper
+
+
+def _absent_joint_names(names: list[str]) -> list[str]:
+    """names, a group of five joints and a gripper per arm, with ABSENT_JOINT inserted after each arm's fifth joint,
+    named with the arm's own prefix (left_) when its names share one, and numbered when two arms would share a name."""
+    groups = [names[i:i + FIVE_JOINT_WIDTH] for i in range(0, len(names), FIVE_JOINT_WIDTH)]
+    out, taken = [], set(names)
+    for g, group in enumerate(groups):
+        prefix = os.path.commonprefix(group)
+        prefix = prefix[:max(prefix.rfind(c) for c in "._/ -") + 1] if prefix else ""
+        name = prefix + ABSENT_JOINT
+        if name in taken:
+            name = f"{prefix}{ABSENT_JOINT}_{g + 1}"
+        taken.add(name)
+        out += group[:5] + [name, group[5]]
+    return out
+
+
+def five_joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
+    """How many arms a teleop state holds when its own value names give five joints and then a gripper per arm (one or
+    two arms), read by state_layout's rule for six joints and a gripper once each arm's held sixth joint is in place;
+    None for any other layout, which keeps its own reading."""
+    if rig != "teleop_arms" or dims not in (FIVE_JOINT_WIDTH, 2 * FIVE_JOINT_WIDTH) or not names \
+            or len(names) != dims or len(set(map(str, names))) != dims:
+        return None
+    names = [str(x) for x in names]
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    padded = _absent_joint_names(names)
+    held = [None] * len(padded)
+    for g in range(dims // FIVE_JOINT_WIDTH):
+        held[7 * g:7 * g + 5] = roles[6 * g:6 * g + 5]
+        held[7 * g + 5] = "joint" if any(r == "joint" for r in roles[6 * g:6 * g + 5]) else None
+        held[7 * g + 6] = roles[6 * g + 5]
+    if state_layout(len(padded), rig, padded, value_roles=held)[0] != "joints":
+        return None
+    return dims // FIVE_JOINT_WIDTH
+
+
+def with_absent_joints(readings, names, roles, units, rig):
+    """(readings, names, roles, units, record) with each five-joint arm's held sixth joint in place (five_joint_arms),
+    or None when the state is not five joints and a gripper per arm. The held joint reads 0 where any of its arm's
+    joints has a reading and has no reading where none does, and takes the unit its arm's joints share. The record
+    says which prepared columns were added, for the contract."""
+    dims = readings.shape[1] if readings is not None and getattr(readings, "ndim", 0) == 2 else 0
+    arms = five_joint_arms(dims, rig, names, roles)
+    if arms is None:
+        return None
+    a = np.asarray(readings, dtype=np.float64)
+    units = list(units) if units is not None and len(units) == dims else [None] * dims
+    roles = list(roles) if isinstance(roles, list) and len(roles) == dims else [None] * dims
+    cols, out_units, out_roles, added = [], [], [], []
+    for g in range(arms):
+        arm = a[:, 6 * g:6 * g + 6]
+        joint_units = set(units[6 * g:6 * g + 5])
+        cols += [arm[:, :5], np.where(np.isfinite(arm[:, :5]).any(axis=1), 0.0, np.nan)[:, None], arm[:, 5:6]]
+        out_units += units[6 * g:6 * g + 5] + [next(iter(joint_units)) if len(joint_units) == 1 else None,
+                                               units[6 * g + 5]]
+        out_roles += roles[6 * g:6 * g + 5] + ["joint" if "joint" in roles[6 * g:6 * g + 5] else None,
+                                               roles[6 * g + 5]]
+        added.append(7 * g + 5)
+    padded = np.concatenate(cols, axis=1).astype(np.result_type(readings, np.float32))
+    record = {"columns": added, "held_at": 0.0, "source_width": dims,
+              "why": "each arm records five joints and a gripper; its sixth joint is held still at 0"}
+    return padded, _absent_joint_names([str(x) for x in names]), out_roles, out_units, record
+
+
 def state_units(metadata: dict, names: list[str] | None, dims: int) -> list[str | None]:
     """Resolve per-value declared units, retaining conflicts as unsupported units."""
     aliases = {"radian": "rad", "radians": "rad", "meter": "m", "meters": "m",
@@ -2804,6 +2876,9 @@ def qualified_lerobot_action(action, features, columns, rig, kind):
         names.extend(named)
         roles.extend(["gripper" if dims == 1 and column.endswith("_gripper") else None] * dims)
     units = state_units(lerobot_state_units(features, columns, "action"), names, action.shape[1])
+    absent = with_absent_joints(action, names, roles, units, rig)
+    if absent is not None:
+        action, names, roles, units, _ = absent
     action_kind, _, action, units, degrees = qualified_state(action, names, roles, units, rig, "action")
     return (action, units, degrees) if action_kind == kind else (None, None, None)
 
@@ -2821,6 +2896,11 @@ def lerobot_preparation_contract(kind, names, roles, features, columns, action, 
             dims = int(np.prod(feature.get("shape") or []))
             action_names.extend(value_names(feature.get("names"), dims))
             action_roles.extend(["gripper" if dims == 1 and column.endswith("_gripper") else None] * dims)
+        if action.shape[1] != len(action_names) and five_joint_arms(len(action_names), "teleop_arms", action_names,
+                                                                    action_roles):
+            action_roles = with_absent_joints(np.zeros((1, len(action_names))), action_names, action_roles, None,
+                                              "teleop_arms")[2]
+            action_names = _absent_joint_names(action_names)
         command = declared_contract("prepare.formats:lerobot", kind, action_names,
                                     action_units if action_units is not None else
                                     state_units(lerobot_state_units(features, action_columns, "action"),
@@ -2854,10 +2934,20 @@ def lerobot_physical_state(state, action, rig, names, roles, features, columns, 
         return "ee_pose", None, state, action, native_contract("habit", "ee_pose", features.get('action'))
     dims = state.shape[1] if state is not None else 0
     units = state_units(lerobot_state_units(features, columns), names, dims)
+    recorded = state, names, roles, units
+    absent = with_absent_joints(state, names, roles, units, rig)
+    if absent is not None:
+        state, names, roles, units, held = absent
     kind, note, state, units, degrees = qualified_state(state, names, roles, units, rig, "observation.state", issues)
+    if kind == "none" and absent is not None:
+        # a state the checks do not read stays as it was recorded, with no held joint
+        state, names, roles, units = recorded
+        absent = None
     action, action_units, action_degrees = qualified_lerobot_action(action, features, action_columns, rig, kind)
     proof = lerobot_preparation_contract(kind, names, roles, features, columns, action, action_columns, units,
                                          action_units, degrees, action_degrees) if kind != "none" else None
+    if proof is not None and absent is not None:
+        proof["absent_joints"] = held
     return kind, note, state, action, proof
 
 def state_value_names(feats: dict, state) -> list[str] | None:
@@ -7336,7 +7426,8 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
     if proof is not None:
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_groups:
-        record_state_identity(extra, "observation.state", state_value_names(feats, state), state.shape[1])
+        record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
+            else state_value_names(feats, state), state.shape[1])
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         # no observation.state, or one with no numbers, is a state not recorded; a data file that did not come is
@@ -8304,7 +8395,8 @@ def _convert_image_episode(item, rig, ep, dataset, df, fps, state, action, extra
     if proof is not None:
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_columns:
-        record_state_identity(extra, "observation.state", state_value_names(r["features"], state), state.shape[1])
+        record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
+            else state_value_names(r["features"], state), state.shape[1])
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         note = missing_lerobot_state(df)
