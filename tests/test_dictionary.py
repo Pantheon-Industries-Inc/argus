@@ -39,12 +39,17 @@ def test_inventory_deduplicates_compatible_fields_and_keeps_variant_owners(tmp_p
     pads = [f for f in inv["fields"] if f["name"] == "pressure"]
     assert len(pads) == 2
     shared = next(f for f in pads if f["shape"] == [2])
-    assert shared["episodes"] == ["one", "two"]
+    # on every episode and bound the same way on each, so written once
+    assert "episodes" not in shared and len(shared["bindings"]) == 1
+    assert shared["bindings"][0]["context_path"] == "signals/0" and "episode" not in shared["bindings"][0]
+    assert next(f for f in pads if f["shape"] == [3])["episodes"] == ["two"]
     assert shared["names"] == ["左", "right"]
     assert shared["summary"] == {"minimum": 1, "maximum": 7, "mean": 4,
                                  "standard_deviation": pytest.approx(5 ** .5), "finite_fraction": 1}
-    assert [b["context_path"] for b in shared["bindings"]] == ["signals/0", "signals/0"]
-    assert all(f["episodes"] == ["one", "two"] for f in inv["fields"] if f["kind"] in ("state", "action"))
+    full = next(f for f in dd.expand(inv)["fields"] if f["id"] == shared["id"])
+    assert full["episodes"] == ["one", "two"]
+    assert [(b["episode"], b["context_path"]) for b in full["bindings"]] == [("one", "signals/0"), ("two", "signals/0")]
+    assert all(dd.members(f, inv["episodes"]) == ["one", "two"] for f in inv["fields"] if f["kind"] in ("state", "action"))
     assert dd.inventory([first, second])["digest"] == inv["digest"]
     assert str(tmp_path) not in json.dumps(inv)
 
