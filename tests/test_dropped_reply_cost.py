@@ -121,3 +121,40 @@ def test_a_dropped_reply_openrouter_has_no_record_of_keeps_its_hold(provider, tm
     assert not output_spend_complete(out)
     # looked up before the resend, then at the batch end and once per wait
     assert asked == ['gen-dropped'] * 4
+
+
+def test_a_capped_batch_waits_for_a_dropped_replys_bill_before_refusing_its_resend(provider, tmp_path, monkeypatch):
+    # On React-lerobot a GPT-6.2 Sol final call lost its reply at IncompleteRead while OpenRouter went on generating;
+    # the generation billed $0.241 against a hold of $0.747, and the resend 30s later was refused on a $2.50 cap
+    # because the record was not yet published and the hold still counted. Here the record appears on the third
+    # lookup, and the cap covers the resend at the dropped call's bill but not at its hold.
+    from tests.test_label import _packed_episode
+    holds, asked = [], []
+    bound = harness.final_cost_bound
+    def spy(content, max_tokens, **kw):
+        value = bound(content, max_tokens, **kw)
+        if content:
+            holds.append(value)
+        return value
+    monkeypatch.setattr(harness, 'final_cost_bound', spy)
+    def lookup(generation_id, keys):
+        asked.append(generation_id)
+        return {'id': generation_id, **DROPPED} if generation_id == 'gen-dropped' and len(asked) >= 3 else None
+    monkeypatch.setattr(harness, 'openrouter_generation', lookup)
+    monkeypatch.setattr(harness, 'LOST_REPLY_WAITS_S', (0.0,) * 5)
+    ep, _ = _packed_episode(tmp_path)
+    options = dict(keys=['sk-or-fake'], concurrency=1, force=False, model='openai/gpt-6-astra', reasoning='medium',
+                   max_tokens=2000, timeout=1, cell_w=128)
+    # the hold of this episode's final call, from a dry run of the same request
+    harness.run_batch([ep], tmp_path / 'dry', dry_run=True, **options)
+    hold = max(holds)
+    assert hold > DROPPED['total_cost'] + .05
+    cap = DROPPED['total_cost'] + hold + (hold - DROPPED['total_cost']) / 2
+    # the cap refuses a resend while the dropped call still holds its bound, and admits it at the bill
+    assert 2 * hold > cap >= DROPPED['total_cost'] + hold
+    harness.run_batch([ep], tmp_path / 'out', max_spend=cap, **options)
+    assert len(provider.finals) == 2                      # dropped once, then sent again within the cap
+    _, record = harness.billing_record(tmp_path / 'out', f'{ep.name}.json')
+    assert record['generation_id'] == 'gen-second' and record['response']['id'] == 'gen-second'
+    assert record['final_cost_history'][0]['final_reserved_usd'] == pytest.approx(DROPPED['total_cost'])
+    assert asked[:3] == ['gen-dropped'] * 3
