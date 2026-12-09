@@ -76,6 +76,7 @@ def quote(model: str, timeout: int, *, allow_unverified_fees: bool = False, serv
         maxima = dict.fromkeys(('prompt', 'completion', 'request', 'image'), 0.0)
         context = 0
         input_rate = output_rate = 0.0
+        tiers = {}          # min_prompt_tokens: [input rate, output rate], each the most any endpoint charges there
         for endpoint in endpoints:
             tokens = endpoint['context_length']
             if type(tokens) is not int or tokens <= 0:
@@ -91,9 +92,14 @@ def quote(model: str, timeout: int, *, allow_unverified_fees: bool = False, serv
             conditions = {'utc_start', 'utc_end', 'utc_days', 'min_prompt_tokens'}
             variants += [{**variants[0], **{name: value for name, value in row.items() if name not in conditions}}
                          for row in overrides]
+            # the prompt length from which each variant can apply: a time window applies at any length
+            floors = [0] + [row.get('min_prompt_tokens') or 0 for row in overrides]
+            if any(type(floor) is not int or floor < 0 for floor in floors):
+                raise ValueError('endpoint prompt tier is invalid')
             rates = {}
             # Bound every published context tier and time window, including ones not active now.
-            for variant in variants:
+            for variant, floor in zip(variants, floors):
+                own = {}
                 for name, value in variant.items():
                     if type(value) not in (str, int, float):
                         raise ValueError('unsupported pricing requires a verified bound')
@@ -104,6 +110,11 @@ def quote(model: str, timeout: int, *, allow_unverified_fees: bool = False, serv
                                     'internal_reasoning', 'discount', 'web_search', *UNSENT_INPUT_CHARGES) and rate:
                         raise ValueError('unsupported endpoint charge: ' + name)
                     rates[name] = max(rates.get(name, 0), rate)
+                    own[name] = rate
+                tier = tiers.setdefault(floor, [0.0, 0.0])
+                tier[0] = max(tier[0], own['prompt'], own.get('input_cache_read', 0), own.get('input_cache_write', 0),
+                              0 if claude else own.get('input_cache_write_1h', 0))
+                tier[1] = max(tier[1], own['completion'] + own.get('internal_reasoning', 0))
             search_usd = max(search_usd, rates.get('web_search', 0))
             if rates.get('web_search', 0) and not searches_on_request and not allow_unverified_fees:
                 # max_price has no search dimension, so a snapshot search rate cannot
@@ -126,7 +137,8 @@ def quote(model: str, timeout: int, *, allow_unverified_fees: bool = False, serv
                 'prompt_token_bound': context, 'input_usd_per_token': input_rate,
                 'output_usd_per_token': output_rate, 'request_usd': maxima['request'],
                 'image_usd': maxima['image'],
-                'bound_basis': ('Prompt bounded by the request text and, per image, the most a published tokenizer charges for its size, at most the published context window; separate image and request fees bounded by provider.max_price. '
+                'rate_tiers': [[floor, *tiers[floor]] for floor in sorted(tiers)],
+                'bound_basis': ('Prompt bounded by the request text and, per image, its measured tokens with a margin for a model in IMAGE_TOKENS or else the most a published tokenizer charges for its size, at most the published context window, priced at every rate tier that bound can reach; separate image and request fees bounded by provider.max_price. '
                                 + ('Claude search requires an explicit tool; none is supplied. Cache TTL is 5 minutes.'
                                    if claude else 'OpenAI or Gemini search requires the web plugin, a tool or :online; none is supplied.'
                                    if searches_on_request else 'Search fee not bounded: --allow-unverified-fees.' if search_usd
@@ -151,6 +163,14 @@ def image_token_bound(width: int, height: int) -> int:
     return 2833 + 5667 * math.ceil(w / 512) * math.ceil(h / 512)
 
 
+# Image tokens a model was measured to bill, per image and per 32 px patch (harness.estimate_image_tokens, fitted on
+# 2,572 gpt-6-astra requests), for the models whose billed prompts were checked against it: on 90 grouped and single
+# requests of SO-101, UMI, pusht, fractal and ego footage (tests/test_measured_bounds.py) every request's prompt bound
+# stayed above the prompt tokens OpenRouter billed. Any other model is bounded by image_token_bound.
+IMAGE_TOKENS = {'openai/gpt-6-astra': (68.8, 1.115), 'openai/gpt-6.1-sol': (68.8, 1.115)}
+IMAGE_TOKEN_MARGIN = 1.5
+
+
 # The size that tiles the most once scaled (2048 px by 768 px: 4 by 2 tiles), for an image whose size is unknown
 LARGEST_CHARGED_SIZE = (2048, 768)
 
@@ -173,21 +193,51 @@ def image_sizes(content: list) -> list:
     return sizes
 
 
-def cost_bound(content: list, max_tokens: int, quote: dict) -> float:
-    """Bound the prompt from the request itself: its text (a token is at least one byte) and, for each image, the
-    most a published tokenizer charges for its size (image_token_bound), never more than the published context
-    window. Reserving the whole window held about $6 for a request that costs well under $1, so a small cap
-    labelled nothing."""
+def model_image_tokens(model: str | None, width: int, height: int) -> int:
+    """The image tokens a request reserves for one image: IMAGE_TOKEN_MARGIN times what the model's own tokenizer
+    was measured to charge for its size (IMAGE_TOKENS), or, for a model never measured, the most any published
+    tokenizer charges (image_token_bound)."""
+    measured = IMAGE_TOKENS.get(model or '')
+    if measured is None:
+        return image_token_bound(width, height)
+    per_image, per_patch = measured
+    patches = math.ceil(width / 32) * math.ceil(height / 32)
+    return math.ceil(IMAGE_TOKEN_MARGIN * (per_image + per_patch * patches))
+
+
+def prompt_bound(content: list, quote: dict) -> int:
+    """The most prompt tokens the request can be billed: its text (a token is at least one byte), each image at
+    model_image_tokens, and 1,024 for the message framing, never more than the published context window."""
     unbounded = sorted({str(part.get('type')) for part in content if part.get('type') not in BOUNDED_PARTS})
     if unbounded:
         raise ValueError(f"a request part has no verified bound: {', '.join(unbounded)}")
+    text_bytes = sum(len(str(part.get('text', '')).encode('utf-8')) for part in content if part.get('type') == 'text')
+    images = sum(model_image_tokens(quote.get('model'), *size) for size in image_sizes(content))
+    return min(quote['prompt_token_bound'], text_bytes + images + 1024)
+
+
+def rates_at(quote: dict, prompt_tokens: int) -> tuple[float, float]:
+    """(input, output) USD per token for a prompt of at most prompt_tokens: the dearest rate tier it can reach
+    (rate_tiers), or the quote's dearest rates when it lists no tiers."""
+    reached = [(i, o) for floor, i, o in quote.get('rate_tiers') or () if floor <= prompt_tokens]
+    if not reached:
+        return quote['input_usd_per_token'], quote['output_usd_per_token']
+    return max(i for i, _ in reached), max(o for _, o in reached)
+
+
+def cost_bound(content: list, max_tokens: int, quote: dict) -> float:
+    """The most the request can cost: prompt_bound priced at the rate tier that bound reaches (rates_at) plus
+    max_tokens of output. A bound from the context window held about $6 for a request that costs well under $1, and
+    one from the tokenizer that charges most per image (gpt-4o mini's 14,167 tokens for a 996x374 grid that
+    GPT-6.1 Sol billed about 500 for), priced at the long-context rates its inflated total reached, held $5.54 for
+    seven SO-101 episodes that a grouped request bills about $0.015 each for: a call's share of a $38 cap refused
+    the group and labelled all seven one at a time (staging release 3, 2026-12-09)."""
     sizes = image_sizes(content)
     images = len(sizes)
-    text_bytes = sum(len(str(part.get('text', '')).encode('utf-8')) for part in content if part.get('type') == 'text')
-    prompt_tokens = min(quote['prompt_token_bound'],
-                        text_bytes + sum(image_token_bound(*size) for size in sizes) + 1024)
-    amount = (prompt_tokens * quote['input_usd_per_token']
-              + max_tokens * quote['output_usd_per_token'] + quote['request_usd'] + images * quote['image_usd'])
+    prompt_tokens = prompt_bound(content, quote)
+    input_rate, output_rate = rates_at(quote, prompt_tokens)
+    amount = (prompt_tokens * input_rate
+              + max_tokens * output_rate + quote['request_usd'] + images * quote['image_usd'])
     if not math.isfinite(amount) or amount < 0:
         raise ValueError('provider cost bound is invalid')
     return math.ceil(amount * 1_000_000) / 1_000_000

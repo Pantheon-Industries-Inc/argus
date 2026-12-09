@@ -2313,6 +2313,19 @@ def _bind_observations(result: dict, labels: dict, fields: dict, *, model: str, 
 GROUP_METHOD = 'grouped episode annotation request'
 
 
+def group_bound(ids: list, assembled: dict, *, model: str, reasoning: str, max_tokens: int,
+                require_known_pricing: bool = True) -> tuple[float, int]:
+    """(the most one grouped request of these episodes can cost, the output limit it sends): its content
+    (groups.content) bounded as any request's (final_cost_bound) at groups.answer_tokens plus the effort's reasoning
+    room, at most max_tokens."""
+    from label import groups
+    content = groups.content(ids, {n: assembled[n]['content'] for n in ids})
+    limit = min(max_tokens, policy.output_limit(groups.answer_tokens(len(ids)), reasoning))
+    quote = assembled[ids[0]].get('pricing_quote')
+    return final_cost_bound(content, limit, model=model, require_known_pricing=require_known_pricing,
+                            **({'pricing_quote': quote} if quote is not None else {})), limit
+
+
 def label_group(members: list, assembled: dict, *, model: str, reasoning: str, api_key: str, max_tokens: int,
                 timeout: int, reserve=None, settle=None, require_known_pricing=False) -> dict:
     """Send several episodes' requests as one (label/groups.py) and write each episode's own record.
@@ -2335,7 +2348,8 @@ def label_group(members: list, assembled: dict, *, model: str, reasoning: str, a
     quote = assembled[ids[0]].get('pricing_quote')
     quote_kw = {'pricing_quote': quote} if quote is not None else {}
     share = groups.shares({n: assembled[n]['fields']['config']['timesteps_s'][-1] for n in ids})
-    limit = min(max_tokens, policy.output_limit(groups.answer_tokens(len(ids)), reasoning))
+    bound, limit = group_bound(ids, assembled, model=model, reasoning=reasoning, max_tokens=max_tokens,
+                               require_known_pricing=require_known_pricing)
     gid = uuid.uuid4().hex
     group = {'version': groups.VERSION, 'id': gid, 'members': ids, 'n_images': n_images, 'output_limit': limit}
     fields = {}
@@ -2356,8 +2370,7 @@ def label_group(members: list, assembled: dict, *, model: str, reasoning: str, a
             {**f, 'model': model, 'reasoning_effort': reasoning})
         f['group'] = {**group, 'share': share[n]}
         fields[n] = f
-    bound = final_cost_bound(content, limit, model=model, require_known_pricing=require_known_pricing, **quote_kw)
-    claims = {n: {'episode_dir': str(paths[n][0]), 'model': model, 'reasoning_effort': reasoning, **fields[n],
+    claims ={n: {'episode_dir': str(paths[n][0]), 'model': model, 'reasoning_effort': reasoning, **fields[n],
                   'parse_ok': False, 'no_reply': 'grouped final model call has no verified response',
                   'final_dispatch_outcome': 'claimed', 'final_reserved_usd': bound * share[n],
                   'final_output_limit': limit} for n in ids}
@@ -3170,12 +3183,33 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
     return 1 if failed or cap_refused else 0
 
 
+def _fit_to_cap(names: list, assembled: dict, kw: dict, room: float) -> list[list]:
+    """names split into the fewest even parts whose grouped request's bound (group_bound) fits room, the spend cap
+    left, or names whole when it fits. A request held above the cap is refused before it is sent, which on staging
+    release 3 sent every episode of six calls one at a time; a part of one episode goes alone."""
+    chosen = assembled[names[0]]['fields']['annotation_policy']
+    def bound(part):
+        return group_bound(part, assembled, model=chosen['model'], reasoning=chosen['reasoning'],
+                           max_tokens=kw.get('max_tokens', 64000))[0]
+    whole = bound(names)
+    for k in range(1, len(names) + 1):
+        size = -(-len(names) // k)
+        parts = [names[i:i + size] for i in range(0, len(names), size)]
+        if all(len(p) == 1 or bound(p) <= room for p in parts):
+            if k > 1:
+                print(f'grouping: {len(names)} episodes in one request would hold ${whole:.2f}, over the ${room:.2f} '
+                      f'the spend cap leaves; sent as {"+".join(str(len(p)) for p in parts)}', flush=True)
+            return parts
+    return [[n] for n in names]
+
+
 def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, fresh, allowance, spend_lock, spent,
                      pending, max_episodes):
     """Label the short episodes of todo several to a request (label/groups.py, label_group) and return (episodes labelled,
     their cost, the episodes still to label one at a time): every episode that is not fresh (sent before), not
     eligible, alone in its group, or that its group's reply left without a usable annotation. One reservation holds
     the whole request's bound and is settled at its billed cost."""
+    from collections import Counter
     from label import groups, route
     if route.enabled():
         print('grouping off: resolution routing chooses each episode\'s request on its own', flush=True)
@@ -3198,11 +3232,18 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
         why = groups.ineligible({'evidence_access': got['evidence_access'], 'content': got['content']},
                                 {**got['fields'], 'piece': got['piece']})
         return ep, got, why
-    assembled, alone = {}, []
+    assembled, reasons = {}, Counter()
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
         for ep, got, why in ex.map(assemble, candidates):
             if why is None:
                 assembled[ep.name] = got
+            else:
+                reasons[why if got is not None else 'its request could not be built'] += 1
+    if len(candidates) < len(todo):
+        reasons['it was sent before'] += len(todo) - len(candidates)
+    if reasons:
+        print('grouping: labelled one at a time because ' + '; '.join(
+            f'{why} ({n})' for why, n in reasons.most_common()), flush=True)
     by_name = {ep.name: ep for ep in todo}
     members = []
     for name, got in assembled.items():
@@ -3214,6 +3255,8 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
     plan = [g for g in groups.plan(members, max_images=MAX_IMAGES,
                                    max_bytes=me.image_limit_bytes(kw['model']) / IMAGE_SIZE_INFLATION,
                                    max_episodes=max_episodes) if len(g) > 1]
+    if max_spend > 0:
+        plan = [part for g in plan for part in _fit_to_cap(g, assembled, kw, max_spend - spent['usd']) if len(part) > 1]
     if not plan:
         return 0, 0.0, todo
     print(f'grouping: {sum(len(g) for g in plan)} short episode(s) in {len(plan)} request(s), '

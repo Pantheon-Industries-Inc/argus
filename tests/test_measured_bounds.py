@@ -1,11 +1,20 @@
 """Bounds and measurements that must hold for every input of their kind, not for one example.
 
 An image reservation is an upper bound for every published tokenizer, a frame rate is replaced only by times that
-leave the declared grid, and a saved unpaid failure is read back with the verdict that was made when it was sent.
+leave the declared grid, a saved unpaid failure is read back with the verdict that was made when it was sent, and a
+request's cost bound holds what OpenRouter billed for every receipt request without holding many times it.
 """
+import base64
+import io
+import json
+import statistics
+from pathlib import Path
+
 import numpy as np
 import pytest
+from PIL import Image
 
+from label import pricing
 from label.evidence_access import rejected_selection_proof
 from label.pricing import image_token_bound
 from prepare.formats import measured_rate
@@ -67,3 +76,76 @@ def test_an_image_of_unknown_size_is_bounded_by_the_most_any_image_costs(width, 
     from label.pricing import LARGEST_CHARGED_SIZE, image_sizes
     assert image_sizes([{'type': 'image_url'}]) == [LARGEST_CHARGED_SIZE]
     assert image_token_bound(*LARGEST_CHARGED_SIZE) >= image_token_bound(width, height)
+
+
+# OpenRouter's GPT-6.1 Sol endpoints on 2026-12-09, as pricing.quote returns them: the long-context rates apply from
+# 272,000 prompt tokens
+SOL_QUOTES = {tier: {'model': 'openai/gpt-6.1-sol', 'prompt_token_bound': 1_050_000, 'input_usd_per_token': 2 * low_in,
+                     'output_usd_per_token': 1.5 * low_out, 'request_usd': 0., 'image_usd': 0.,
+                     'rate_tiers': [[0, low_in, low_out], [272_000, 2 * low_in, 1.5 * low_out]]}
+              for tier, low_in, low_out in (('standard', 2.5e-6, 1e-5), ('flex', 1.25e-6, 5e-6))}
+RECEIPTS = json.loads((Path(__file__).parent / 'request_receipts.json').read_text())['requests']
+
+
+def _request(text_bytes, sizes):
+    parts = [{'type': 'text', 'text': 'x' * text_bytes}]
+    for width, height in sizes:
+        buf = io.BytesIO()
+        Image.new('L', (width, height)).save(buf, 'PNG')
+        url = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode()
+        parts.append({'type': 'image_url', 'image_url': {'url': url}})
+    return parts
+
+
+def test_a_request_bound_holds_what_openrouter_billed_and_stays_near_it():
+    """Every receipt request, grouped or single, rebuilt from what it sent and bounded at the tier it was billed at,
+    never bounds below the billed prompt or cost. The tile ceiling priced at the long-context rates held a median of
+    9 times the billed cost at flex and refused a staging group of seven SO-101 episodes; measured image tokens with
+    their margin, at the rate tier the prompt bound reaches, hold about 3 times it."""
+    ratios = []
+    for r in RECEIPTS:
+        quote = SOL_QUOTES[r['tier']]
+        content = _request(r['text_bytes'], r['image_sizes'])
+        assert pricing.prompt_bound(content, quote) >= r['billed_prompt_tokens'], r
+        bound = pricing.cost_bound(content, r['output_limit'], quote)
+        assert bound >= r['billed_usd'], r
+        ratios.append(bound / r['billed_usd'])
+    assert len(ratios) == 40 and statistics.median(ratios) < 4
+
+
+def test_a_grouped_so101_request_fits_a_label_calls_share_of_a_38_dollar_cap():
+    # staging release 3 split a $38.06 cap over 7 label calls; each grouped SO-101 request, held at the standard tier
+    # that a flex run with a standard fallback reserves, must fit one call's share or its episodes go one at a time
+    grouped = [r for r in RECEIPTS if r['footage'] == 'so101' and r['request'] == 'group']
+    assert grouped
+    for r in grouped:
+        content = _request(r['text_bytes'], r['image_sizes'])
+        assert pricing.cost_bound(content, r['output_limit'], SOL_QUOTES['standard']) < 38.06 / 7
+
+
+def test_a_prompt_is_priced_at_every_rate_tier_its_bound_reaches():
+    quote = SOL_QUOTES['standard']
+    assert pricing.rates_at(quote, 271_999) == pytest.approx((2.5e-6, 1e-5))
+    assert pricing.rates_at(quote, 272_000) == pytest.approx((5e-6, 1.5e-5))
+    flat = {k: v for k, v in quote.items() if k != 'rate_tiers'}
+    # a quote saved before it listed tiers keeps its dearest rates
+    assert pricing.rates_at(flat, 1000) == pytest.approx((5e-6, 1.5e-5))
+
+
+def test_a_model_never_measured_keeps_the_published_tokenizer_ceiling():
+    assert pricing.model_image_tokens('custom/model', 996, 374) == image_token_bound(996, 374)
+    assert pricing.model_image_tokens(None, 640, 480) == image_token_bound(640, 480)
+    assert 500 < pricing.model_image_tokens('openai/gpt-6.1-sol', 996, 374) < image_token_bound(996, 374) / 10
+
+
+def test_the_quote_keeps_each_prompt_tier_and_a_time_window_applies_at_every_length(monkeypatch):
+    payload = {'data': {'id': 'custom/model', 'endpoints': [
+        {'context_length': 400_000, 'pricing': {'prompt': '0.000001', 'completion': '0.000004', 'overrides': [
+            {'utc_days': ['monday'], 'utc_start': 100, 'utc_end': 400, 'prompt': '0.000002', 'completion': '0.000003'},
+            {'min_prompt_tokens': 128000, 'prompt': '0.000005', 'completion': '0.00001'}]}},
+        {'context_length': 200_000, 'pricing': {'prompt': '0.0000015', 'completion': '0.000005',
+                                                'input_cache_write': '0.0000018'}}]}}
+    monkeypatch.setattr(pricing.urllib.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()))
+    quote = pricing.quote('custom/model', 1)
+    assert quote['rate_tiers'] == [[0, 2e-6, 5e-6], [128000, 5e-6, 1e-5]]
+    assert quote['input_usd_per_token'] == 5e-6 and quote['output_usd_per_token'] == 1e-5

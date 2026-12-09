@@ -147,6 +147,36 @@ def test_an_episode_the_group_reply_leaves_out_is_labelled_alone_carrying_its_sh
     assert output_spend(out) == pytest.approx(GROUP_COST + ALONE_COST)
 
 
+def test_a_group_held_above_the_spend_cap_is_sent_in_parts_that_fit(provider, tmp_path, monkeypatch, capsys):
+    # staging release 3 (2026-12-09): a group of seven held $5.54 against a label call's $5.40 share of the cap, so
+    # the reservation was refused and all seven went one at a time; a group that does not fit is split, never dropped
+    episodes = _two_episodes(tmp_path)
+    for name in ('episode_000009', 'episode_000010'):
+        shutil.copytree(episodes[0], episodes[0].parent / name)
+        episodes.append(episodes[0].parent / name)
+    monkeypatch.setattr(harness, 'group_bound', lambda ids, *a, **kw: (0.9 * len(ids), 20000))
+    out = tmp_path / 'out'
+    code = harness.run_batch(episodes, out, keys=['sk-or-fake'], concurrency=2, force=False,
+                             model='openai/gpt-6-astra', reasoning='medium', max_tokens=20000, timeout=5, cell_w=128,
+                             max_spend=2.5, group_short_episodes=5)
+    assert code == 0
+    sent = [EPISODE.findall('\n'.join(p.get('text', '') for p in body['messages'][0]['content']
+                                       if p.get('type') == 'text')) for body in provider.finals]
+    assert sorted(map(len, sent)) == [2, 2]
+    assert all(_record(out, ep)['parse_ok'] is True for ep in episodes)
+    log = capsys.readouterr().out
+    assert ('grouping: 4 episodes in one request would hold $3.60, over the $2.50 the spend cap leaves; '
+            'sent as 2+2') in log
+
+
+def test_the_log_says_why_each_episode_left_out_of_a_group_went_alone(provider, tmp_path, monkeypatch, capsys):
+    episodes = _two_episodes(tmp_path)
+    monkeypatch.setattr(groups, 'ineligible', lambda request, fields: 'its sensor evidence is inspected')
+    code, out = _run(tmp_path, episodes)
+    assert code == 0 and len(provider.finals) == 2
+    assert 'grouping: labelled one at a time because its sensor evidence is inspected (2)' in capsys.readouterr().out
+
+
 def test_without_the_flag_each_episode_is_its_own_request(provider, tmp_path):
     episodes = _two_episodes(tmp_path)
     out = tmp_path / 'out'
