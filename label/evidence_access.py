@@ -164,6 +164,22 @@ def clean(value):
     return _public_source(value)
 
 
+def readings(value):
+    """Recorded sample values as clean() gives them, except that a float a float32 holds exactly is written at the
+    shortest decimal that reads back as that float32: a float32 reading of -0.0015339808 prints as -0.0015339808, not
+    its float64 expansion -0.0015339808305725455. Nothing is lost, since float32(printed) is the recorded value, and a
+    value no float32 holds (a float64 reading) is unchanged. Receipts and the plots checked against them both use it."""
+    def short(v):
+        if isinstance(v, float) and math.isfinite(v):
+            narrow = np.float32(v)
+            if float(narrow) == v:
+                return float(str(narrow))
+        return v
+    def walk(v):
+        return [walk(x) for x in v] if isinstance(v, list) else short(v)
+    return walk(clean(value))
+
+
 def packed(value):
     return json.dumps(clean(value), ensure_ascii=True, allow_nan=False, separators=(',', ':'), sort_keys=True)
 
@@ -1263,10 +1279,10 @@ class Access:
         else:
             selected = field['value'].reshape(n, width)[np.ix_(rows, cols)]
         result.update(rows=rows.tolist(), total_rows_in_window=total, sampled=len(rows) < total,
-                      columns=cols, omitted_columns=width - len(cols), values=clean(selected),
+                      columns=cols, omitted_columns=width - len(cols), values=readings(selected),
                       operation='stored components, without averaging')
         if present is not None:
-            result['values'] = [clean(value) if valid else [None] * len(cols)
+            result['values'] = [readings(value) if valid else [None] * len(cols)
                                 for value, valid in zip(selected, present)]
             result['source_present'] = clean(present)
             result['native_dtype'] = str(header(field['path'], field['key'])[2])
@@ -1279,7 +1295,7 @@ class Access:
             exact = array_rows(field['raw_path'], field['raw_key'], rows[keep], cols)
             result['values'] = [None] * len(rows)
             for i, row in enumerate(rows):
-                result['values'][i] = clean(exact[keep.index(i)]) if i in keep else [None] * len(cols)
+                result['values'][i] = readings(exact[keep.index(i)]) if i in keep else [None] * len(cols)
             result['operation'] = 'stored components in the original prepared dtype; absent rows remain missing'
             result['native_dtype'] = str(header(field['raw_path'], field['raw_key'])[2])
         names = field['descriptor'].get('names') or []
@@ -1652,14 +1668,14 @@ class Access:
                        else (count - 1) * width + column + 1) if count else 0
                 if offset + end * dtype.itemsize > MAX_SCAN_BYTES:
                     return None
-                values = clean(array_rows(field['raw_path'], field['raw_key'], np.arange(count), [column])[:, 0])
+                values = readings(array_rows(field['raw_path'], field['raw_key'], np.arange(count), [column])[:, 0])
                 values.extend([None] * (n - count))
             else:
                 width = math.prod(source.shape[1:]) or 1
                 if (source.dtype.kind not in 'biuf' or not 0 <= column < width
                         or n * width * source.dtype.itemsize > MAX_SCAN_BYTES):
                     return None
-                values = clean(np.asarray(source[:n]).reshape(n, width)[:, column])
+                values = readings(np.asarray(source[:n]).reshape(n, width)[:, column])
             position = receipt['columns'].index(column)
             rows = receipt['rows']
             if (len(rows) != len(receipt['times_s']) or len(rows) != len(receipt['values'])
