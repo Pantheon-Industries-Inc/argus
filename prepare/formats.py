@@ -7145,7 +7145,7 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     frame_index only when each index identifies a frame of this episode. Raw times and source claims stay intact.
     """
     lerobot_metadata(ctx, root)
-    from prepare.lerobot_labels import retain_metadata, scoped_index_tables
+    from prepare.lerobot_labels import episode_index_table, own_indices, retain_metadata, scoped_index_tables
     retain_metadata(ctx, root, df, data_path)
     if df is None or not len(df):
         return
@@ -7269,10 +7269,13 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
             root["metadata_read"].add(Path(path).resolve())
             if Path(path).suffix == ".jsonl":
                 read_jsonl(Path(path), root)
-            table_notes.setdefault(path, {})[column] = original(table)
+            # the episode keeps the indices its frames point to (DROID 1.0.1's tasks.jsonl has 49,607 rows, kept
+            # whole twice in each episode's context before), and the whole table stays at its source path
+            table_notes.setdefault(path, {})[column] = episode_index_table(table, own_indices(df, column))
             if table["issues"]:
-                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; "
-                          "every recorded field and conflicting row is retained as uploader notes.", source=str(path))
+                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; the recorded "
+                          "fields and conflicting rows for this episode's indices are retained as uploader notes.",
+                          source=str(path))
     # a column that holds one text over the whole episode (task_index read through tasks.jsonl, a constant language
     # column) is a claim about the whole episode, never a step of it (label/task_claims.py): the instruction when the
     # episode has none, else a second claim beside it; its recorded span, with its source and rows, stays under
