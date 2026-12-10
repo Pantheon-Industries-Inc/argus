@@ -1,12 +1,13 @@
-"""The board's customer view holds the design system it was built to: every piece of text at 12px or more, every chip one
-of two shapes, no internal label, and every episode card painted.
+"""The board's customer view holds the design system it was built to: every piece of text at 12px or more, every chip the
+site's one pill in one of its three fills, no internal label, and every episode card painted.
 
 Each check opens the oversized board of tests/test_layout_fits.py in headless Chrome, at a phone's width and a desktop's,
 once as each episode opens and once with every fold open, waits for the page's own layout check to finish (so the
 episode is fully drawn), then measures the page inside its frame:
 - text: every element that holds visible text, and every SVG text, has a computed font size of 12px or more;
-- chips: every small labelled box (a short line of text on its own fill or border, under 30px tall) is either the tag
-  (20px tall, 4px corners, 12px Geist) or the status pill (22px tall, fully round, 12px Geist), and nothing else;
+- chips: every small labelled box (a short line of text on its own fill or border, under 30px tall) is the site's pill
+  (web/style.css .tag: 24px tall, 6px corners, 12px Geist 500), filled white, solid black (#171717) or the danger tint
+  (#ffeeef), and nothing else: no green, amber, blue, purple or grey tint;
 - times: a time on the page (0.0s, 3.1s) is set in Geist with tabular figures, never in Geist Mono, which is kept for
   code and ids;
 - labels: the mono face sits only on identifiers a customer reads or copies (code, the board's key, the raw episode
@@ -116,14 +117,17 @@ MEASURE = r"""
   }
   // a chip: a box under 30px tall holding one short line of text and no control, drawn with its own fill or border
   // and rounded corners
-  const chips = new Map();
+  const chips = new Map(), fills = new Map();
   for (const el of doc.querySelectorAll('body *')) {
     if (!shown(el) || el.closest('button, input, select, textarea, svg, .pc, .ms-dialog, pre, code')) continue;
     if (['BUTTON', 'A', 'INPUT', 'SELECT', 'LABEL', 'SUMMARY', 'DETAILS'].includes(el.tagName)) continue;
     const s = win.getComputedStyle(el), r = el.getBoundingClientRect();
     const text = el.textContent.trim();
     if (!text || text.length > 40 || r.height >= 30 || r.height < 12 || el.querySelector('div, p, ul, table')) continue;
-    if (s.display.startsWith('block') || s.display === 'flex' || s.display === 'grid') continue;
+    // a block box is a row or a card, unless it is an item of a flex or grid row, which the browser reports as block
+    // (a step's contribution beside its time, a count in a row of counts)
+    const pd = el.parentElement ? win.getComputedStyle(el.parentElement).display : '';
+    if ((s.display.startsWith('block') || s.display === 'flex' || s.display === 'grid') && !/flex|grid/.test(pd)) continue;
     const fill = s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent';
     const border = parseFloat(s.borderTopWidth) > 0 && !s.borderTopColor.endsWith(', 0)');
     if (!(fill || border) || parseFloat(s.borderTopLeftRadius) <= 0) continue;
@@ -132,6 +136,8 @@ MEASURE = r"""
     const sig = `${Math.round(r.height)}px tall, ${radius} corners, ${s.fontSize} ${mono ? 'mono' : 'sans'} ${s.fontWeight}`;
     if (!chips.has(sig)) chips.set(sig, []);
     chips.get(sig).push(`${path(el)} ${JSON.stringify(text.slice(0, 24))}`);
+    if (!fills.has(s.backgroundColor)) fills.set(s.backgroundColor, []);
+    fills.get(s.backgroundColor).push(`${path(el)} ${JSON.stringify(text.slice(0, 24))}`);
   }
   // a time on its own (0.0s, 12.5s) in monospace
   const monoTimes = [...doc.querySelectorAll('body *')].filter(el => ownText(el) && shown(el)
@@ -161,13 +167,14 @@ MEASURE = r"""
         || !c.checkVisibility({contentVisibilityAuto: true})).map(c => c.dataset.file) : [];
   // a card wholly outside the frame's view, where a card Chrome may skip would be skipped
   const below = cards.filter(c => c.getBoundingClientRect().top > win.innerHeight).length;
-  return JSON.stringify({small, chips: [...chips.entries()], internal, cards: cards.length, unpainted, below, monoTimes, caps,
+  return JSON.stringify({small, chips: [...chips.entries()], fills: [...fills.entries()], internal, cards: cards.length, unpainted, below, monoTimes, caps,
     camGap});
 })()
 """
 
-TAG = "20px tall, 4px corners, 12px sans 500"
-STATUS = "22px tall, round corners, 12px sans 500"
+PILL = "24px tall, 6px corners, 12px sans 500"
+# the pill's three fills (the site's tokens.css): white, solid black (--fg) for a success, the danger tint for a problem
+FILLS = {"rgb(255, 255, 255)", "rgb(23, 23, 23)", "rgb(255, 238, 239)"}
 
 
 def measure(browser: str, base: str, page: str, width: int, height: int = HEIGHT, timeout: float = 90.0,
@@ -252,10 +259,18 @@ def test_no_text_under_12px(measured):
     assert not bad, "\n".join(bad)
 
 
-def test_every_chip_is_the_tag_or_the_status_pill(measured):
+def test_every_chip_is_the_site_pill(measured):
     measured = measured[0]
-    bad = [f"{where}: {sig}: {', '.join(els[:4])}" for where, m in measured for sig, els in m["chips"]
-           if sig not in (TAG, STATUS)]
+    bad = [f"{where}: {sig}: {', '.join(els[:4])}" for where, m in measured for sig, els in m["chips"] if sig != PILL]
+    assert not bad, "\n".join(bad)
+
+
+def test_every_chip_is_white_black_or_the_danger_tint(measured):
+    measured = measured[0]
+    # the check can fail: the board draws chips of every meaning (outcomes, issues, mistakes, contributions, counts)
+    assert all(m["fills"] for _, m in measured), "no chip measured"
+    bad = [f"{where}: {fill}: {', '.join(els[:4])}" for where, m in measured for fill, els in m["fills"]
+           if fill not in FILLS]
     assert not bad, "\n".join(bad)
 
 
