@@ -2471,31 +2471,6 @@ def no_state(ctx: dict, note: StateNote) -> None:
     ctx["state_why"] = note.why
 
 
-
-# The sentence a state note gains when the checks still read the values it says they cannot read by name: what each of
-# those checks needs is the values alone (label/episode.py unread_state), never which one is a joint or the gripper.
-NAME_FREE_NOTE = ("The checks that need no value names still read these values: missing or infinite readings, a state "
-                  "that stops changing, one-frame leaps against each value's own range "
-                  "and the delay behind an action of the same width. The gripper and angle checks stay off, "
-                  "because they need the layout described above.")
-
-
-def mark_unread_state(extra: dict, note, kind: str, state, rig: str, state_columns, names=None,
-                      roles=None) -> object:
-    """A LeRobot observation.state with numbers on every frame row whose layout the kinematic checks cannot read
-    (kind "none" with a layout note): the context names its signal and the action signal beside it
-    (context.json unread_state), and the note says which checks still read the values (NAME_FREE_NOTE). A state
-    split over several columns, or on a head camera, is left as it was, and so is one whose names and roles do give a
-    layout (arm_layout) and that is left out for another reason, such as joints that read in degrees under a radian
-    unit: its values are named, so the name-free checks are not the ones that apply."""
-    if (kind != "none" or note is None or getattr(note, "why", None) != "layout" or state is None
-            or rig == "ego_head" or state_columns or np.ndim(state) != 2 or not np.shape(state)[1]
-            or arm_layout(int(np.shape(state)[1]), rig, names, value_roles=roles)[0] != "none"):
-        return note
-    extra["unread_state"] = {"signal": "observation.state", "action": "action"}
-    return StateNote(f"{note} {NAME_FREE_NOTE}", "layout")
-
-
 def drop_no_state(ctx: dict) -> None:
     """An episode whose arm state was read after all: neither its state_note nor its state_why stays."""
     ctx.pop("state_note", None)
@@ -8052,7 +8027,6 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
             else state_value_names(feats, state), state.shape[1], state_arm_width({"state_kind": kind,
                                                                                   "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
-    note = mark_unread_state(extra, note, kind, state, rig, state_columns, state_names, value_roles)
     if state is None and rig != "ego_head":
         # no observation.state, or one with no numbers, is a state not recorded; a data file that did not come is
         # one that could not be read
@@ -9024,9 +8998,6 @@ def _convert_image_episode(item, rig, ep, dataset, df, fps, state, action, extra
             else state_value_names(r["features"], state), state.shape[1],
             state_arm_width({"state_kind": kind, "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
-    note = mark_unread_state(extra, note, kind, state, rig, state_columns,
-                             state_names if state_names is not None else state_value_names(r["features"], state),
-                             extra.get("state_value_roles"))
     if state is None and rig != "ego_head":
         note = missing_lerobot_state(df)
         if split_note:

@@ -91,14 +91,6 @@
    "why": "counted only where flagged episodes were confirmed on the frames as grippers that moved without recording"
   },
   {
-   "slug": "state-stuck",
-   "list": "data",
-   "name": "Recorded state stops while video moves",
-   "checks": [
-    "state_values.flagged"
-   ]
-  },
-  {
    "slug": "camera-undecodable",
    "list": "data",
    "name": "Camera video does not decode",
