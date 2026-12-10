@@ -358,9 +358,7 @@ def test_rx_ry_rz_its_dataset_does_not_document_keeps_its_note(tmp_path, convent
     rc, _ = _main(lerobot, ["prepare", "--root", root, "--rig", "handheld_gripper", "--out", out])
     ctx = json.loads((out / "episode_000000" / "context.json").read_text())
     assert rc == 0 and ctx["state_kind"] == "none", why
-    # the values are still read by the checks that need no names (mark_unread_state), and the note says so
-    assert ctx["state_note"] == formats.STATE_ROTATION_UNDECLARED_NOTE.format("left_rx") + " " + formats.NAME_FREE_NOTE, why
-    assert ctx["unread_state"] == {"signal": "observation.state", "action": "action"}
+    assert ctx["state_note"] == formats.STATE_ROTATION_UNDECLARED_NOTE.format("left_rx"), why
     assert "state_contract" not in ctx
 
 

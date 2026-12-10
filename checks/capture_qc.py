@@ -73,7 +73,7 @@ from prepare.state_notes import STATE_WHY, NOT_RECORDED, LAYOUT
 from prepare.signal_alignment import recorder_arrival
 
 SOURCE = up.SOURCE
-VERSION = 5          # the assessment version of context["capture_qc"]
+VERSION = 4          # the assessment version of context["capture_qc"]
 GRAY = 64
 
 # ------------------------------------------------------------------------------------------ thresholds
@@ -608,18 +608,7 @@ def assess(feats: dict) -> dict:
 
     # ---- structure (filtering.py:1461-1488)
     with _guard(R, STRUCTURE_CHECKS):
-        unread = me.unread_state(ep) if not has_state else None
-        if unread is not None:
-            # a recorded state whose values carry no joint or gripper names (label/episode.py unread_state): its
-            # values still have readings or not, whatever they mean, so these two read them; its layout is the note's
-            values = unread[0]
-            bad = np.flatnonzero(~np.isfinite(values).all(axis=1))
-            R["invalid_state_shape"] = _na(no_state_why)
-            R["nonfinite_signal"] = _fired([_ev(f"{len(bad)} frames of the recorded state contain NaN or infinite "
-                                                f"values", _t(ts, int(bad[0])))] if len(bad) else [])
-            empty = T > 1 and not np.isfinite(values).any()
-            R["missing_canonical_signal"] = _fired([_ev("no valid state value in the episode")] if empty else [])
-        elif not has_state:
+        if not has_state:
             for c in STRUCTURE_CHECKS:
                 R[c] = _na(no_state_why)
         else:

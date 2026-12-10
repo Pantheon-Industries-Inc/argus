@@ -356,8 +356,7 @@ def write_pieces(ep_dir: Path, pieces_root: Path, overlap_s: float | None = None
                     new_presentation[v] = presentation[v][j0:j1] - origin
             new_src[v] = s2
         c2 = {kk: vv for kk, vv in ctx.items() if kk not in (
-            "stream_pairing", "recorded_jumps", "gripper_channels", "state_values", "capture_qc", "stream_checks",
-            "pieces",
+            "stream_pairing", "recorded_jumps", "gripper_channels", "capture_qc", "stream_checks", "pieces",
             "real_times", "timebase_neighbour_lag_frames",
             "clock_zero_s")}  # a part's times start at its own first frame, never on the recording's clock zero
         held = {v: r for v, r in ((v, me.runs_within(r, k0, k1))
