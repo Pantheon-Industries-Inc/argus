@@ -19,8 +19,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+# A reply laid out like the shapes below (indented, one value per line) spends a fifth to a quarter of its answer
+# tokens on whitespace: 22 to 29% of the answer tokens of single-episode replies on SO-101, Egocentric-10K, fractal and
+# push-T (GPT-6.1 Sol high, receipts of 2026-12-09, counted with the o200k tokenizer, which matches the billed count).
+COMPACT_REPLY = ("Write the reply as compact JSON on one line, with no indentation, no line breaks and no spaces after "
+                 "separators; the shapes below are spread over lines only to be read.")
 FIXED_HEADER = ("HOW TO LABEL. These instructions are the same for every episode; the episode itself "
-                "(its dataset, cameras, frames, recorded motion and instruction) follows after them.\n\n")
+                "(its dataset, cameras, frames, recorded motion and instruction) follows after them. "
+                + COMPACT_REPLY + "\n\n")
 
 EVIDENCE_CONTRACT = (
     'This request has separate visual and sensor annotation contracts. Return one JSON object containing all '
