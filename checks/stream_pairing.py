@@ -430,7 +430,7 @@ def state_values(ep_dir: Path) -> dict | None:
             if len(during) and moving.any():
                 ref = float(np.median(motion[:n][moving]))
                 run.update(image_change_median=round(float(np.median(during)), 3), image_change_moving=round(ref, 3),
-                           camera_moving=bool(np.median(during) >= CAMERA_MOVING * ref))
+                           camera_moving=bool(ref > 0 and np.median(during) >= CAMERA_MOVING * ref))
         out["still_run"] = run
     out["follower_lag_frames"] = None
     if action is not None:

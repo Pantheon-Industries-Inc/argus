@@ -126,3 +126,46 @@ def test_a_state_the_checks_read_by_name_is_not_read_again(tmp_path):
     assert ctx["state_kind"] == "joints" and "unread_state" not in ctx, ctx.get("state_note")
     ep = next(d for d in (tmp_path / "eps").iterdir() if (d / "context.json").exists())
     assert stream_pairing.state_values(ep) is None
+
+
+def test_the_page_words_a_named_arm_in_motor_range_as_an_arm():
+    """A named SO-101 arm in motor range reports its leaps in "% of range" too, so the page tells an unnamed state's
+    leap by its actor ("recorded state"), never by the unit (tests/jump_rows.js)."""
+    import shutil
+    import subprocess
+    r = subprocess.run([shutil.which("node"), str(Path(__file__).with_name("jump_rows.js"))], capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_still_state_beside_a_frozen_camera_is_not_flagged(tmp_path, monkeypatch):
+    """A camera whose picture never changes (duplicated or frozen frames) has no motion to compare with, so a still
+    stretch of the state beside it is not "the camera keeps changing" (a median change of 0 against 0)."""
+    from checks import stream_pairing
+    rng = np.random.default_rng(3)
+    state = _koch(300, rng)
+    state[150:300] = state[150]
+    ctx, ep = _convert(tmp_path, state, None)
+    monkeypatch.setattr(stream_pairing, "stream_motion", lambda e, cam: np.zeros(300))
+    sv = stream_pairing.state_values(ep)
+    assert sv["still_run"]["camera_moving"] is False and not sv["flagged"], sv
+
+
+def test_a_named_state_left_out_for_its_units_is_not_read_as_unnamed(tmp_path):
+    """Two named arms whose joints read in degrees under a radian unit are left out of the kinematic checks for their
+    units, not their layout: their values have names, so no unread_state, no state_values and no name-free note."""
+    from checks import stream_pairing
+    from test_prepare import joint_names
+    n = 90
+    t = np.arange(n) / 30
+    state = 40 * np.sin(t[:, None] * 2 + np.arange(14)) + 50
+    state[:, 6] = state[:, 13] = 0.5
+    root = tmp_path / "ds"
+    _lerobot(root, {0: {"observation.state": list(state.astype(np.float32))}},
+             feats={"observation.state": {"dtype": "float32", "shape": [14], "names": joint_names()}}, n_video=n)
+    rep = f.convert(root, "teleop_arms", tmp_path / "eps", "t", 900)
+    ctx = _episode_ctx(tmp_path / "eps", rep, "000000")
+    assert ctx["state_kind"] == "none" and "degrees" in ctx["state_note"], ctx.get("state_note")
+    assert "unread_state" not in ctx and not ctx["state_note"].endswith(f.NAME_FREE_NOTE), ctx["state_note"]
+    ep = next(d for d in (tmp_path / "eps").iterdir() if (d / "context.json").exists())
+    assert stream_pairing.state_values(ep) is None

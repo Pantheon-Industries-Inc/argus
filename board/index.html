@@ -7715,6 +7715,31 @@ function setupPresentedVideoClock(video, on, render, pending) {
     dispose() { disposed = true; generation++; cancel(); frame = null; }};
 }
 
+// one flagged recorded_jumps event (checks/stream_pairing.py jumps) as its row on the episode page: an arm's or a
+// gripper's leap in its own unit, or a leap of one value of a recorded state whose values carry no names, which
+// the check marks with the actor "recorded state" (an SO-101 in motor range is a named arm in % of range too)
+function jumpRow(e, rule) {
+  return `<div class="di-row high" data-t="${esc(e.t_s)}">
+      <span class="di-sev">check</span>
+      <div class="di-body">
+        <div class="di-issue">${e.actor === 'recorded state'
+          ? `The recorded state's value ${esc(e.value)} leaps ${esc(e.step)}% of its range in one frame, and the `
+            + `${esc(e.camera || '')} camera does not jump.`
+          : `The ${esc(e.actor)} ${esc(e.unit === 'cm' ? 'gripper' : 'arm')}'s recorded motion leaps `
+            + `${esc(e.step)} ${esc(e.unit)} in one frame, and its camera does not jump.`}</div>
+        <div class="di-tags"><span class="di-cat">${esc(famName('recorded-jump'))}</span><span `
+          + `class="di-t">@ ${esc(fmtT(e.t_s))}</span></div>
+        <div class="di-ev">${e.actor === 'recorded state'
+          ? `The state's typical step is ${esc(e.typical_p95)}% of a value's range (95th percentile). The `
+            + `${esc(e.camera || '')} camera changes ${esc(e.image_change_at)} at that frame against a median of `
+            + `${esc(e.image_change_window_median)} over the surrounding frames, so nothing it shows leapt with it. `
+          : `Its typical step is ${esc(e.typical_p95)} ${esc(e.unit)} (95th percentile). The ${esc(e.camera
+            || '')} camera, which is mounted on it, changes ${esc(e.image_change_at)} at that frame against a median `
+            + `of ${esc(e.image_change_window_median)} over the surrounding frames, so the camera did not move with it. `}`
+          + `Rule: ${esc(rule || '')}.</div>
+      </div></div>`;
+}
+
 function renderEp(d, opts) {
   opts = opts || {};
   const meta = d._meta || {};
@@ -8423,25 +8448,7 @@ function renderEp(d, opts) {
   const rj = (d.dataset_checks || {}).recorded_jumps || null;
   const rjEv = rj && rj.flagged ? (rj.events || []).filter(e => e.visual_jump === false) : [];
   const rjHtml = rjEv.length ? `
-    <div class="info-block di-block">${rjEv.map(e => `<div class="di-row high" data-t="${esc(e.t_s)}">
-      <span class="di-sev">check</span>
-      <div class="di-body">
-        <div class="di-issue">${e.unit === '% of range'
-          ? `The recorded state's value ${esc(e.value)} leaps ${esc(e.step)}% of its range in one frame, and the `
-            + `${esc(e.camera || '')} camera does not jump.`
-          : `The ${esc(e.actor)} ${esc(e.unit === 'cm' ? 'gripper' : 'arm')}'s recorded motion leaps `
-            + `${esc(e.step)} ${esc(e.unit)} in one frame, and its camera does not jump.`}</div>
-        <div class="di-tags"><span class="di-cat">${esc(famName('recorded-jump'))}</span><span `
-          + `class="di-t">@ ${esc(fmtT(e.t_s))}</span></div>
-        <div class="di-ev">${e.unit === '% of range'
-          ? `The state's typical step is ${esc(e.typical_p95)}% of a value's range (95th percentile). The `
-            + `${esc(e.camera || '')} camera changes ${esc(e.image_change_at)} at that frame against a median of `
-            + `${esc(e.image_change_window_median)} over the surrounding frames, so nothing it shows leapt with it. `
-          : `Its typical step is ${esc(e.typical_p95)} ${esc(e.unit)} (95th percentile). The ${esc(e.camera
-            || '')} camera, which is mounted on it, changes ${esc(e.image_change_at)} at that frame against a median `
-            + `of ${esc(e.image_change_window_median)} over the surrounding frames, so the camera did not move with it. `}`
-          + `Rule: ${esc(rj.rule || '')}.</div>
-      </div></div>`).join('')}</div>` : '';
+    <div class="info-block di-block">${rjEv.map(e => jumpRow(e, rj.rule)).join('')}</div>` : '';
   const gc = (d.dataset_checks || {}).gripper_channels || null;
   const gcFlat = gc && gc.flagged ? Object.entries(gc.actors || {}).filter(([, a]) => a.flat) : [];
   const gcHtml = gcFlat.length ? `
