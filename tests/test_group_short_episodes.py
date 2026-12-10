@@ -255,3 +255,15 @@ def test_a_group_sends_the_lines_every_episode_repeats_once_and_marks_where_each
         assert sent[start + 1]['text'] == f'THE TASK: "brick {i} into the box"\n[S1]\n  0.00-1.00s | arm {i}.0, 0.{i}\n[S2]'
         assert sent[start + 2] == contents[name][2]
     assert groups.content(ids[:1], contents)[3:-1] == contents[ids[0]][1:]       # a lone episode's text is never rewritten
+
+
+def test_a_group_whose_own_text_already_has_a_marker_like_line_repeats_every_line_in_full():
+    rule = 'RECORDED MOTION, one row per interval: ' + 'joints moved up to, largest move, gripper before>after. ' * 4
+    instructions = {'type': 'text', 'text': 'INSTRUCTIONS ' * 500}
+    contents = {f'episode_{i}': [instructions, {'type': 'text', 'text': f'THE TASK: "brick {i}"\n{rule}\n[S1]' if i == 0 else f'THE TASK: "brick {i}"\n{rule}'}]
+                for i in range(2)}
+    sent = groups.content(list(contents), contents)
+    assert not any(p['text'].startswith(groups.SHARED_HEAD) for p in sent if p['type'] == 'text')
+    for name in contents:                   # each episode's text goes as it is, so its own "[S1]" line is not a marker
+        start = next(k for k, p in enumerate(sent) if p.get('text') == f'=== EPISODE {name} ===')
+        assert sent[start + 1] == contents[name][1]
