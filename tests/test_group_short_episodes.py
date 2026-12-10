@@ -27,7 +27,7 @@ class _Provider:
     record shows."""
 
     def __init__(self):
-        self.finals, self.omit = [], set()
+        self.finals, self.omit, self.turn_away, self.turn_away_status = [], set(), 0, 503
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +37,16 @@ class _Provider:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 provider.finals.append(body)
+                if provider.turn_away:
+                    # the provider refuses the request before it runs (no capacity, overloaded): nothing is billed
+                    provider.turn_away -= 1
+                    data = json.dumps({'error': {'code': provider.turn_away_status, 'message': 'refused'}}).encode()
+                    self.send_response(provider.turn_away_status)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 text = '\n'.join(part.get('text', '') for part in body['messages'][0]['content']
                                  if part.get('type') == 'text')
                 names = EPISODE.findall(text)
@@ -145,6 +155,61 @@ def test_an_episode_the_group_reply_leaves_out_is_labelled_alone_carrying_its_sh
     assert share + kept['usage']['est_cost_usd'] == pytest.approx(GROUP_COST)
     assert harness.episode_cost(resent) == pytest.approx(share + ALONE_COST)
     assert output_spend(out) == pytest.approx(GROUP_COST + ALONE_COST)
+
+
+def _names_sent(body):
+    return EPISODE.findall('\n'.join(p.get('text', '') for p in body['messages'][0]['content'] if p.get('type') == 'text'))
+
+
+def test_a_group_the_provider_turns_away_stays_a_group_and_is_never_sent_one_at_a_time(provider, tmp_path, monkeypatch):
+    # A grouped request the provider turned away before it ran (no capacity, rate limited, overloaded) sent its
+    # episodes one at a time in the same run, ten requests to a provider that had just refused one, and a resume found
+    # them sent before and labelled them alone again: SO-101 at $11.31 per footage hour against $6.42 grouped. Turned
+    # away, a group bills nothing, so its episodes stay unlabelled and unpaid, and a resume sends the group again.
+    monkeypatch.setattr(harness.time, 'sleep', lambda s: None)
+    episodes = _two_episodes(tmp_path)
+    provider.turn_away = 10 ** 6
+    code, out = _run(tmp_path, episodes)
+    assert code != 0 and provider.finals
+    assert all(_names_sent(body) == ['episode_000007', 'episode_000008'] for body in provider.finals)
+    for ep in episodes:
+        assert not (out / f'{ep.name}.json').exists()
+        noreply = json.loads((out / f'noreply_{ep.name}.json').read_text())
+        assert noreply['final_dispatch_outcome'] == 'not dispatched' and harness.episode_cost(noreply) == 0
+        assert harness.never_billed(harness.billing_record(out, f'{ep.name}.json'))
+    assert output_spend(out) == 0
+    provider.turn_away = 0
+    provider.finals.clear()
+    code, out = _run(tmp_path, episodes)
+    assert code == 0 and [_names_sent(body) for body in provider.finals] == [['episode_000007', 'episode_000008']]
+    for ep in episodes:
+        record = _record(out, ep)
+        assert record['parse_ok'] is True and record['labels']['task_summary'] == f'Summary of {ep.name}.'
+    assert output_spend(out) == pytest.approx(GROUP_COST)
+
+
+def test_a_group_refused_for_any_other_reason_still_goes_one_at_a_time(provider, tmp_path, monkeypatch):
+    # an invalid request (400) also bills nothing, but sent again as a group it fails the same way: only a refusal for
+    # lack of room (harness.turned_away) holds the group back, and only those episodes carry no_reply_kind turned_away
+    monkeypatch.setattr(harness.time, 'sleep', lambda s: None)
+    episodes = _two_episodes(tmp_path)
+    provider.turn_away, provider.turn_away_status = 1, 400
+    code, out = _run(tmp_path, episodes)
+    assert code == 0 and [len(_names_sent(body)) for body in provider.finals] == [2, 0, 0]
+    assert all(_record(out, ep)['parse_ok'] is True for ep in episodes)
+    provider.finals.clear()
+    (tmp_path / 'again').mkdir()
+    episodes = _two_episodes(tmp_path / 'again')
+    provider.turn_away, provider.turn_away_status = 10 ** 6, 400
+    code, out = _run(tmp_path / 'again', episodes)
+    for ep in episodes:
+        assert json.loads((out / f'noreply_{ep.name}.json').read_text()).get('no_reply_kind') != 'turned_away'
+    provider.turn_away, provider.turn_away_status = 10 ** 6, 429
+    (tmp_path / 'away').mkdir()
+    episodes = _two_episodes(tmp_path / 'away')
+    code, out = _run(tmp_path / 'away', episodes)
+    for ep in episodes:
+        assert json.loads((out / f'noreply_{ep.name}.json').read_text())['no_reply_kind'] == 'turned_away'
 
 
 def test_a_group_held_above_the_spend_cap_is_sent_in_parts_that_fit(provider, tmp_path, monkeypatch, capsys):

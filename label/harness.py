@@ -299,6 +299,37 @@ def flex_unpaid_attempts() -> int:
     except ValueError:
         return FLEX_UNPAID_ATTEMPTS
 UNPAID_ATTEMPTS = 4          # a provably unpaid failure is retried even on a paid call: retrying it cannot pay twice
+FLEX_BACKOFF_CAP_S = 120.0   # the longest one wait between flex sends the provider turned away
+
+
+def _flex_wait(headers, attempt: int) -> float:
+    """How long a flex request the provider turned away (no capacity, a rate limit, an overloaded upstream) waits
+    before it is sent again: the stated Retry-After up to FLEX_BACKOFF_CAP_S, else 4s doubling per attempt up to
+    FLEX_BACKOFF_CAP_S, of which a random half is waited. Hundreds of requests turned away in one moment then come back
+    spread over the window instead of together (2026-12-09: 349 of 400 sent at once were turned away, and each retried
+    on the same 4, 8, 16s schedule). A stated Retry-After is waited as stated, plus up to a second. Eight sends wait
+    about 4.5min in all, as before."""
+    try:
+        stated = float((headers or {}).get('Retry-After'))
+        if math.isfinite(stated) and stated >= 0:
+            return min(FLEX_BACKOFF_CAP_S, stated) + random.uniform(0.0, 1.0)
+    except (TypeError, ValueError):
+        pass
+    window = min(FLEX_BACKOFF_CAP_S, 4.0 * 2 ** max(0, attempt))
+    return random.uniform(window / 2, window)
+
+
+# A refusal that billed nothing because the provider had no room for the request (a rate limit, no capacity, an
+# overloaded upstream inside a 200 reply, OpenRouter's in-flight budget full): sent again later, the same request can
+# succeed. Any other unbilled refusal (an invalid request, moderation, a spent key) fails the same way every time.
+TURNED_AWAY_STATUS = TRANSIENT_STATUS | {200, 402}
+
+
+def turned_away(error) -> bool:
+    """Whether a DispatchError is the provider turning the request away for lack of room, billing nothing
+    (TURNED_AWAY_STATUS): its unit is recorded with no_reply_kind 'turned_away' for the caller to send again."""
+    return (isinstance(error, DispatchError) and not isinstance(error, KeyExhausted) and bool(error.verified_unpaid)
+            and error.http_status in TURNED_AWAY_STATUS)
 
 
 def _post_at_tier(url: str, body: dict, api_key: str, timeout: int, **options) -> dict:
@@ -628,7 +659,7 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                     # no generation ran, so it costs nothing, as a 429 does: retried with backoff and never held as a possible charge
                     tier.note_rejection(); last = f"flex at capacity: {err}"; unpaid_left -= 1
                     if unpaid_left > 0:
-                        time.sleep(_retry_after(None, tries - 1))
+                        time.sleep(_flex_wait(None, tries - 1))
                         continue
                     raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=502, verified_unpaid=clean, stage='rejected')
                 refused = refusal_in_reply(resp)
@@ -653,7 +684,7 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
                                         verified_unpaid=clean, stage='rejected')
                 unpaid_left -= 1
                 if unpaid_left > 0:
-                    time.sleep(min(30.0, 2.0 ** (tries - 1)))
+                    time.sleep(_flex_wait(None, tries - 1) if flex else min(30.0, 2.0 ** (tries - 1)))
                     continue
                 raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=200,
                                     verified_unpaid=clean, stage='rejected')
@@ -708,7 +739,7 @@ def _post(url: str, body: dict, api_key: str, timeout: int, *, attempts: int = 6
             if e.code in TRANSIENT_STATUS:
                 unpaid_left -= 1
                 if unpaid_left > 0:
-                    time.sleep(_retry_after(e.headers, tries - 1))
+                    time.sleep(_flex_wait(e.headers, tries - 1) if flex else _retry_after(e.headers, tries - 1))
                     continue
             raise DispatchError(f"model call failed after {tries} HTTP attempts: {last}", http_status=e.code,
                                 verified_unpaid=clean, stage='rejected') from e
@@ -1001,6 +1032,16 @@ def _receipt_snapshot(out_dir: Path, name: str) -> list:
 def billing_record(out_dir: Path, name: str):
     """Select the latest durable paid attempt without discarding earlier label files."""
     return max(_receipt_snapshot(out_dir, name), key=lambda item: item[1].get('final_attempt_index', 0), default=None)
+
+
+def never_billed(current) -> bool:
+    """Whether a unit's billing_record shows nothing ever billed for it: no record, or only requests that were never
+    dispatched (the provider turned them away before they ran, or the spend cap refused them). Such a unit can go in a
+    grouped request like a fresh one."""
+    if current is None:
+        return True
+    record = current[1]
+    return record.get('final_dispatch_outcome') == 'not dispatched' and episode_cost(record) == 0
 
 
 def annotation_record(out_dir: Path, name: str):
@@ -3052,7 +3093,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                     pending[ep] = max(0.0, pending.get(ep, 0.0) - reserved[0])
                     reserved[0] = 0.0
                     spend_lock.notify_all()
-                return ('fail', ep, f'not billed, a resume retries it: {e}')
+                return ('turned_away' if turned_away(e) else 'fail', ep, f'not billed, a resume retries it: {e}')
             except Truncated as e:
                 with spend_lock:
                     spent["usd"] += e.cost - reserved[0] - selection_accounted[0] - prior_cost
@@ -3135,14 +3176,19 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
                          "parse_ok": False, "no_reply": why})
 
     if group_short_episodes and not dry and not stopping.is_set():
-        g_done, g_cost, todo = _label_in_groups(
+        g_done, g_cost, todo, groups_turned_away = _label_in_groups(
             todo, out_for, label_kw=label_kw, pool=pool, concurrency=concurrency, max_spend=max_spend,
             fresh=lambda ep: ep.name not in auto_resent and ep.name not in retry_received
-            and billing_record(out_dir, out_for(ep).name) is None,
+            and never_billed(billing_record(out_dir, out_for(ep).name)),
             allowance=allowance, spend_lock=spend_lock, spent=spent, pending=pending,
             max_episodes=group_short_episodes)
         done += g_done
         total_cost += g_cost
+        for ep in groups_turned_away:
+            no_reply(ep, 'not billed, a resume retries it: its grouped request was turned away before it ran',
+                     kind='turned_away')
+            failed += 1
+            fails.append(f"FAIL {ep.name}: grouped request turned away, not billed")
     ex = ThreadPoolExecutor(max_workers=concurrency)
     warm = cache_warmup(todo, concurrency=concurrency, dry=dry)
     futures = [ex.submit(work, ep) for ep in warm]
@@ -3155,7 +3201,7 @@ def _run_batch(episodes: list[Path], out_dir: Path, *, keys: list[str], concurre
         for f in as_completed(futures):
             status, ep, info = f.result()
             no_reply(ep, None if status in ("ok", "invalid") else str(info),
-                     kind={'skip': 'spend_cap', 'credit': 'credit_exhausted'}.get(status))
+                     kind={'skip': 'spend_cap', 'credit': 'credit_exhausted', 'turned_away': 'turned_away'}.get(status))
             if status == "ok":
                 done += 1
                 total_cost += float(info or 0)
@@ -3232,14 +3278,19 @@ def _fit_to_cap(names: list, assembled: dict, kw: dict, room: float) -> list[lis
 def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, fresh, allowance, spend_lock, spent,
                      pending, max_episodes):
     """Label the short episodes of todo several to a request (label/groups.py, label_group) and return (episodes labelled,
-    their cost, the episodes still to label one at a time): every episode that is not fresh (sent before), not
-    eligible, alone in its group, or that its group's reply left without a usable annotation. One reservation holds
-    the whole request's bound and is settled at its billed cost."""
+    their cost, the episodes still to label one at a time, the episodes whose group the provider turned away): one at a
+    time goes every episode that is not fresh (sent before), not eligible, alone in its group, or that its group's reply
+    left without a usable annotation or any other refusal failed. A group the provider turned away for lack of room
+    (turned_away) billed nothing, and its episodes
+    are left unlabelled for a resume, which groups them again, as a lone request turned away is left: sent one at a
+    time instead, ten requests would go to a provider that had just refused one, each billed its own instructions
+    (SO-101 one at a time $11.31 per footage hour against $6.42 grouped, 2026-12-09). One reservation holds the whole
+    request's bound and is settled at its billed cost."""
     from collections import Counter
     from label import groups, route
     if route.enabled():
         print('grouping off: resolution routing chooses each episode\'s request on its own', flush=True)
-        return 0, 0.0, todo
+        return 0, 0.0, todo, []
     kw = {k: v for k, v in label_kw.items() if k != 'dry_run'}
     candidates = [ep for ep in todo if fresh(ep)]
     try:
@@ -3247,7 +3298,7 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
     except CreditExhausted:
         key = None
     if key is None:
-        return 0, 0.0, todo
+        return 0, 0.0, todo, []
 
     def assemble(ep):
         try:
@@ -3284,10 +3335,10 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
     if max_spend > 0:
         plan = [part for g in plan for part in _fit_to_cap(g, assembled, kw, max_spend - spent['usd']) if len(part) > 1]
     if not plan:
-        return 0, 0.0, todo
+        return 0, 0.0, todo, []
     print(f'grouping: {sum(len(g) for g in plan)} short episode(s) in {len(plan)} request(s), '
           f'{len(todo) - sum(len(g) for g in plan)} labelled one at a time', flush=True)
-    done, cost_total, again = 0, 0.0, []
+    done, cost_total, again, refused = 0, 0.0, [], []
     lock = threading.Lock()
 
     def send(names):
@@ -3326,6 +3377,13 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
             print(f'GROUP {names[0]}..{names[-1]}: {error}; its episodes go one at a time', file=sys.stderr, flush=True)
             results = {}
         except DispatchError as error:
+            if turned_away(error):
+                release()
+                print(f'GROUP {names[0]}..{names[-1]}: {error}; not billed, a resume sends the group again',
+                      file=sys.stderr, flush=True)
+                with lock:
+                    refused.extend(by_name[n] for n in names)
+                return
             if error.verified_unpaid:
                 release()
             print(f'GROUP {names[0]}..{names[-1]}: {error}; its episodes go one at a time', file=sys.stderr, flush=True)
@@ -3355,7 +3413,7 @@ def _label_in_groups(todo, out_for, *, label_kw, pool, concurrency, max_spend, f
     if again:
         print(f'grouping: {len(again)} episode(s) without a usable annotation from their group, labelled one at a '
               'time', flush=True)
-    return done, cost_total, rest
+    return done, cost_total, rest, sorted(refused, key=lambda ep: ep.name)
 
 
 def cache_variant(ep: Path) -> tuple | None:
