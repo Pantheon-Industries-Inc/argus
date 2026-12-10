@@ -4161,7 +4161,8 @@ function foldToggle(btn) {
 // each of our checks is named by the problem it finds, its family (families.json), so the check list and the problem
 // list always say the same thing
 const OUR_CHECKS = [['stream_pairing', 'crossed', 'streams-crossed'], ['recorded_jumps', 'flagged', 'recorded-jump'],
-                    ['gripper_channels', 'flagged', 'gripper-flat'], ['timebase', 'sped_up_recording', 'sped-up']];
+                    ['gripper_channels', 'flagged', 'gripper-flat'], ['state_values', 'flagged', 'state-stuck'],
+                    ['timebase', 'sped_up_recording', 'sped-up']];
 // a check's reason as sentences: "no pose: joint-state teleop has none" reads "No pose. Joint-state teleop has none."
 // a reason that holds an error message, as one sentence: its first letter raised and a full stop, its colons kept
 const asSentence = t => { const x = String(t).trim(); return x.charAt(0).toUpperCase() + x.slice(1)
@@ -8425,13 +8426,20 @@ function renderEp(d, opts) {
     <div class="info-block di-block">${rjEv.map(e => `<div class="di-row high" data-t="${esc(e.t_s)}">
       <span class="di-sev">check</span>
       <div class="di-body">
-        <div class="di-issue">The ${esc(e.actor)} ${esc(e.unit === 'cm' ? 'gripper' : 'arm')}'s recorded motion leaps `
-          + `${esc(e.step)} ${esc(e.unit)} in one frame, and its camera does not jump.</div>
+        <div class="di-issue">${e.unit === '% of range'
+          ? `The recorded state's value ${esc(e.value)} leaps ${esc(e.step)}% of its range in one frame, and the `
+            + `${esc(e.camera || '')} camera does not jump.`
+          : `The ${esc(e.actor)} ${esc(e.unit === 'cm' ? 'gripper' : 'arm')}'s recorded motion leaps `
+            + `${esc(e.step)} ${esc(e.unit)} in one frame, and its camera does not jump.`}</div>
         <div class="di-tags"><span class="di-cat">${esc(famName('recorded-jump'))}</span><span `
           + `class="di-t">@ ${esc(fmtT(e.t_s))}</span></div>
-        <div class="di-ev">Its typical step is ${esc(e.typical_p95)} ${esc(e.unit)} (95th percentile). The ${esc(e.camera
-          || '')} camera, which is mounted on it, changes ${esc(e.image_change_at)} at that frame against a median `
-          + `of ${esc(e.image_change_window_median)} over the surrounding frames, so the camera did not move with it. `
+        <div class="di-ev">${e.unit === '% of range'
+          ? `The state's typical step is ${esc(e.typical_p95)}% of a value's range (95th percentile). The `
+            + `${esc(e.camera || '')} camera changes ${esc(e.image_change_at)} at that frame against a median of `
+            + `${esc(e.image_change_window_median)} over the surrounding frames, so nothing it shows leapt with it. `
+          : `Its typical step is ${esc(e.typical_p95)} ${esc(e.unit)} (95th percentile). The ${esc(e.camera
+            || '')} camera, which is mounted on it, changes ${esc(e.image_change_at)} at that frame against a median `
+            + `of ${esc(e.image_change_window_median)} over the surrounding frames, so the camera did not move with it. `}`
           + `Rule: ${esc(rj.rule || '')}.</div>
       </div></div>`).join('')}</div>` : '';
   const gc = (d.dataset_checks || {}).gripper_channels || null;
@@ -8447,6 +8455,24 @@ function renderEp(d, opts) {
           + `The ${esc(name)} camera shows which. If the fingers open and close, the recorded gripper action `
           + `is missing. Rule: ${esc(gc.rule || '')}.</div>
       </div></div>`).join('')}</div>` : '';
+  // checks/stream_pairing.py state_values: a recorded state whose values carry no names that never changes, or stops
+  // while the camera keeps changing
+  const sv = (d.dataset_checks || {}).state_values || null;
+  const svRun = sv && sv.flagged && !sv.stuck ? sv.still_run || null : null;
+  const svHtml = sv && sv.flagged ? `
+    <div class="info-block di-block"><div class="di-row high"${svRun ? ` data-t="${esc(svRun.t_s)}"` : ''}>
+      <span class="di-sev">check</span>
+      <div class="di-body">
+        <div class="di-issue">${sv.stuck ? 'None of the recorded state\'s values changes at any frame.'
+          : `Every value of the recorded state repeats its reading exactly for ${esc(svRun.seconds)}s, while the `
+            + `${esc(svRun.camera)} camera keeps changing.`}</div>
+        <div class="di-tags"><span class="di-cat">${esc(famName('state-stuck'))}</span>${svRun ? `<span `
+          + `class="di-t">@ ${esc(fmtT(svRun.t_s))}</span>` : ''}</div>
+        <div class="di-ev">${sv.stuck ? 'Either the robot did not move, or its state was not recorded; the cameras '
+          + 'show which.' : `The camera's median image change over that stretch is ${esc(svRun.image_change_median)}, `
+          + `against ${esc(svRun.image_change_moving)} where the state moves, so the scene moved while the state `
+          + `stood still.`} Rule: ${esc(sv.rule || '')}.</div>
+      </div></div></div>` : '';
   // capture checks (checks/capture_qc.py): flags are defects that held up on our verified datasets; notes
   // are quiet facts about the recording, never counted as problems
   const cqc = (d.dataset_checks || {}).capture_qc || null;
@@ -8478,8 +8504,8 @@ function renderEp(d, opts) {
     </section>`;
   const riRows = readerIssueGroups(d);
   const riHtml = riRows.length ? `<div class="info-block di-block">${riRows.join('')}</div>` : '';
-  const nChecks = [tbHtml, spHtml, rjHtml, gcHtml].filter(Boolean).length + cqFlags.length + riRows.length;
-  const checksPanel = nChecks ? panel('checks', 'Recording checks', 'Checks on the recorded data, run on every episode.', nChecks, `${riHtml}${tbHtml}${spHtml}${rjHtml}${gcHtml}${cqHtml}`) : '';
+  const nChecks = [tbHtml, spHtml, rjHtml, gcHtml, svHtml].filter(Boolean).length + cqFlags.length + riRows.length;
+  const checksPanel = nChecks ? panel('checks', 'Recording checks', 'Checks on the recorded data, run on every episode.', nChecks, `${riHtml}${tbHtml}${spHtml}${rjHtml}${gcHtml}${svHtml}${cqHtml}`) : '';
   const nData = dataIssues.filter(countsIssue).length;
   const nOp = opMistakes.filter(countsIssue).length;
   const unrated = list => list.filter(x => !['low', 'medium', 'high'].includes(String(x.severity || '').trim().toLowerCase())).length;

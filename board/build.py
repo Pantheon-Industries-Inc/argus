@@ -130,7 +130,8 @@ from prepare.frame_rate import episode_fps, episode_seconds as frame_episode_sec
 
 SEVERITIES = ["low", "medium", "high"]
 # the deterministic checks copied from context.json into the episode's dataset_checks
-CONTEXT_CHECKS = ("stream_pairing", "recorded_jumps", "gripper_channels", "capture_qc", "sensor_checks")
+CONTEXT_CHECKS = ("stream_pairing", "recorded_jumps", "gripper_channels", "state_values", "capture_qc",
+                  "sensor_checks")
 # the public datasets' publishers and licenses, by the Hub repository an episode's context.json names
 SOURCES = {k: v for k, v in json.loads((Path(__file__).resolve().parent / "dataset_sources.json").read_text()).items()
            if not k.startswith("_")}
