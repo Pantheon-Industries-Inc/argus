@@ -51,7 +51,7 @@
   --cov-h: 62px;
   --rail-w: 240px;    /* the episode rail's column; the board totals above it take the same width */
   --top-h: calc(var(--header-h) + var(--cov-h));
-  /* the site's shape tokens: radius 8 for controls and cards, 4 for a tag, 999 for a status pill; controls 32/40/48 */
+  /* the site's shape tokens: radius 8 for controls and cards, 6 for a pill; controls 32/40/48 */
   --r-sm: 4px;
   --r-md: 8px;
   --r-pill: 4px;
@@ -59,6 +59,15 @@
   --ctl-sm: 32px;
   --ctl-md: 40px;
   --ctl-lg: 48px;
+  /* the one pill (the site's web/style.css .tag and its tokens.css colours): white, solid black, or the danger tint */
+  --pill-r: 6px;
+  --pill-bg: #fff;
+  --pill-fg: #4d4d4d;
+  --pill-border: rgba(0, 0, 0, .16);
+  --pill-solid: #171717;
+  --pill-solid-fg: #fff;
+  --pill-danger: #ffeeef;
+  --pill-danger-fg: #d8001b;
   --ease: cubic-bezier(.32,.72,0,1);
   /* the focus ring every control shares with the site: 2px teal, 2px off the control */
   --focus: 2px solid var(--accent);
@@ -1531,7 +1540,7 @@ h3.section .count {
 
 /* problem rows: a check, a data issue or an operator mistake, each with its severity */
 .di-block { display: flex; flex-direction: column; gap: 0; }
-.di-row { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 10px; align-items: start; padding: 9px 2px;
+.di-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: start; padding: 9px 2px;
   border-top: 1px solid var(--row-divider); }
 /* upload paths and recorded field names are long unbroken words; they wrap inside the row instead of running past it */
 .di-row > * { min-width: 0; overflow-wrap: anywhere; }
@@ -2286,16 +2295,7 @@ table.et td.et-id a:hover, table.et td a.et-o:hover { text-decoration: underline
 table.et td.et-ds { color: var(--fg-2); white-space: nowrap; }
 table.et td.et-len { font-family: var(--sans); color: var(--fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.et td.ref-col { border-right: 1px solid var(--border); }
-table.et a.et-o { font: 600 12px/1.2 var(--sans); text-decoration: none; white-space: nowrap; padding: 2px 7px;
-  border-radius: var(--r-pill);
-  border: 1px solid transparent; display: inline-block; font-variant-numeric: tabular-nums; }
-.et-o.success { color: var(--success); background: rgba(78,194,127,0.14);
-  border-color: rgba(78,194,127,0.30) !important; }
-.et-o.failure, .et-o.success_then_undone { color: var(--danger); background: rgba(179,38,60,0.08);
-  border-color: rgba(179,38,60,0.30) !important; }
-.et-o.partial, .et-o.unclear, .et-o.tasks { color: var(--fg-2); background: rgba(28,28,26,0.050);
-  border-color: var(--border) !important; }
-.et-o.fail { color: var(--fg-2); border: 1px dashed var(--border-strong) !important; background: transparent; }
+table.et a.et-o { text-decoration: none; }
 .et-none { color: var(--fg-disabled); font: 500 12px/1.2 var(--sans); font-variant-numeric: tabular-nums; }
 /* one tooltip for every chart mark: the value first, then what it is */
 .cmp-tip { position: fixed; z-index: 90; pointer-events: none; max-width: 300px; padding: 8px 10px;
@@ -2384,46 +2384,72 @@ table.et a.et-o { font: 600 12px/1.2 var(--sans); text-decoration: none; white-s
 .ms-grid img { display:block; max-width:none; height:auto; }
 
 /* ---------- the design system: the last word on every atom ----------
-   Two label components and nothing else, both in Geist, the sans, in sentence case. A TAG names a thing (a camera, an
-   arm, a step's contribution, an object, a severity, a check's kind): 20px tall, radius 4, 12px 500, one quiet grey
-   fill whatever it names (a light fill over the footage). A STATUS pill says how something ended (success, failure,
-   matches the goal): 22px tall, fully round, 12px 500 on an 8% tint of its meaning. Monospace stays for code and ids.
-   Every rule above that drew a chip of its own is overruled here (tests/test_board_design.py measures every chip on a
-   drawn episode against these two). */
+   One pill, the site's own (web/style.css .tag): 24px tall, 6px corners, a 1px border, 12px Geist 500 in sentence
+   case. It takes one of three fills, chosen by what it says, and no other colour: white with a grey hairline and grey
+   text when it only names or counts a thing (a camera, an arm, a step's contribution, a count, an object, a check's
+   kind, an outcome that is neither a success nor a failure); solid black when something succeeded or is done; and the
+   danger tint when something went wrong (a failure, a data issue, an operator's mistake, a goal met only in part).
+   Monospace stays for code and ids. Every rule above that drew a chip of its own is overruled here
+   (tests/test_board_design.py measures every chip on a drawn episode against this one, fill included). */
 :is(.ep-card .row .issue-tag, aside.left .cam-label, aside.left .cam-cell.cam-exo .top-hud .cam-label,
   .video-overlay .vo-time, .video-overlay .vo-arm, .video-overlay .vo-phrase .dest-chip, .video-overlay .vo-contrib,
   .feed .ev .dest-chip, .feed .ev .contrib, .feed .ev.keyrow .ke-badge, .feed .ev.keyrow .ke-kind, .mo-row .ke-kind,
   .dense-stats .ds-chip, .di-row .di-sev, .di-cat, .di-minor, .di-verified, .sg-rel .relpill, .mo-sev, .tc-pill, .ip-n,
   table.et a.et-o, .recovery-overlay .ro-badge, .recovery-overlay .ro-fix-badge, .video-overlay .vo-key-badge,
-  .review-tag, .prompt-banner .gg-badge, .if-btn .if-n) {
-  display: inline-block; box-sizing: border-box; min-height: 20px; height: auto; max-width: 100%;
-  padding: 1px 6px; margin-top: 0; margin-bottom: 0; border: 1px solid transparent; border-radius: var(--r-pill);
+  .review-tag, .prompt-banner .gg-badge, .if-btn .if-n, .ep-card .row .outcome-tag, .feed .ev .outcome,
+  .task-row .outcome, .mo-row .outcome, .video-overlay .vo-key-outcome, .align-chip:not(:has(.ac-note)),
+  .align-chip:has(.ac-note) > span:first-child, .video-overlay .vo-goal-badge, .task-row .task-num,
+  .ego-status .es-pov, .ego-status .es-hand, .gf-phase) {
+  display: inline-block; box-sizing: border-box; min-width: 24px; min-height: 24px; height: auto; max-width: 100%;
+  padding: 3px 8px; margin-top: 0; margin-bottom: 0; border: 1px solid var(--pill-border); border-radius: var(--pill-r);
   font: 500 12px/16px var(--sans); font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none;
-  color: var(--fg-2); background: rgba(28, 28, 26, 0.06); box-shadow: none; vertical-align: middle;
-  /* one line is 20px; a name longer than its column wraps inside the tag rather than running out of it */
-  white-space: normal; overflow-wrap: anywhere; text-align: center; }
-:is(aside.left .cam-label, aside.left .cam-cell.cam-exo .top-hud .cam-label, .video-overlay .vo-time,
-  .video-overlay .vo-arm, .video-overlay .vo-phrase .dest-chip, .video-overlay .vo-contrib, .recovery-overlay .ro-badge,
-  .recovery-overlay .ro-fix-badge, .video-overlay .vo-key-badge) { color: rgba(255, 255, 255, 0.88); background: rgba(255, 255, 255, 0.14); }
+  color: var(--pill-fg); background: var(--pill-bg); box-shadow: none; vertical-align: middle; text-align: center;
+  /* one line is 24px; a name longer than its column wraps inside the pill rather than running out of it */
+  white-space: normal; overflow-wrap: anywhere; }
+/* an outcome stays on one line */
 :is(.ep-card .row .outcome-tag, .feed .ev .outcome, .task-row .outcome, .mo-row .outcome, .video-overlay .vo-key-outcome,
-  .align-chip:not(:has(.ac-note)), .video-overlay .vo-goal-badge) {
-  display: inline-block; box-sizing: border-box; min-height: 22px; height: auto; max-width: 100%;
-  padding: 3px 8px; margin-top: 0; margin-bottom: 0; border: 0; border-radius: var(--r-status);
-  font: 500 12px/16px var(--sans); font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none;
-  white-space: nowrap; text-align: center; vertical-align: middle; }
+  .align-chip:not(:has(.ac-note)), .video-overlay .vo-goal-badge, table.et a.et-o, .task-row .task-num) { white-space: nowrap; }
 :is(.ep-card .row .issue-tag, aside.left .cam-label, aside.left .cam-cell.cam-exo .top-hud .cam-label,
   .video-overlay .vo-time, .video-overlay .vo-arm, .video-overlay .vo-phrase .dest-chip, .video-overlay .vo-contrib,
   .feed .ev .dest-chip, .feed .ev .contrib, .feed .ev.keyrow .ke-badge, .feed .ev.keyrow .ke-kind, .mo-row .ke-kind,
   .dense-stats .ds-chip, .di-row .di-sev, .di-cat, .di-minor, .di-verified, .sg-rel .relpill, .mo-sev, .tc-pill, .ip-n,
   table.et a.et-o, .recovery-overlay .ro-badge, .recovery-overlay .ro-fix-badge, .video-overlay .vo-key-badge,
   .review-tag, .prompt-banner .gg-badge, .if-btn .if-n, .ep-card .row .outcome-tag, .feed .ev .outcome, .task-row .outcome, .mo-row .outcome, .video-overlay .vo-key-outcome,
-  .align-chip:not(:has(.ac-note)), .video-overlay .vo-goal-badge)::first-letter { text-transform: uppercase; }
-:is(.ep-card .row .outcome-tag, .feed .ev .outcome, .task-row .outcome, .mo-row .outcome).success,
-  .align-chip.match { color: var(--success); background: rgba(47, 125, 82, 0.08); }
-:is(.ep-card .row .outcome-tag, .feed .ev .outcome, .task-row .outcome, .mo-row .outcome):is(.failure, .success_then_undone),
-  .align-chip.nomatch { color: var(--danger); background: rgba(179, 38, 60, 0.08); }
-:is(.ep-card .row .outcome-tag, .feed .ev .outcome, .task-row .outcome, .mo-row .outcome):is(.partial, .unclear, .none, .fail) {
-  color: var(--fg-2); background: rgba(61, 61, 57, 0.08); }
+  .align-chip:not(:has(.ac-note)), .align-chip:has(.ac-note) > span:first-child, .video-overlay .vo-goal-badge)::first-letter { text-transform: uppercase; }
+/* solid black: a success, a goal reached, the grip phase playing now. Each meaning is a pill (the list above) that also
+   says it, so it outranks the pill's white */
+:is(.ep-card .row .issue-tag, aside.left .cam-label, aside.left .cam-cell.cam-exo .top-hud .cam-label,
+  .video-overlay .vo-time, .video-overlay .vo-arm, .video-overlay .vo-phrase .dest-chip, .video-overlay .vo-contrib,
+  .feed .ev .dest-chip, .feed .ev .contrib, .feed .ev.keyrow .ke-badge, .feed .ev.keyrow .ke-kind, .mo-row .ke-kind,
+  .dense-stats .ds-chip, .di-row .di-sev, .di-cat, .di-minor, .di-verified, .sg-rel .relpill, .mo-sev, .tc-pill, .ip-n,
+  table.et a.et-o, .recovery-overlay .ro-badge, .recovery-overlay .ro-fix-badge, .video-overlay .vo-key-badge,
+  .review-tag, .prompt-banner .gg-badge, .if-btn .if-n, .ep-card .row .outcome-tag, .feed .ev .outcome,
+  .task-row .outcome, .mo-row .outcome, .video-overlay .vo-key-outcome, .align-chip:not(:has(.ac-note)),
+  .align-chip:has(.ac-note) > span:first-child, .video-overlay .vo-goal-badge, .task-row .task-num,
+  .ego-status .es-pov, .ego-status .es-hand, .gf-phase):is(
+  :is(.outcome-tag, .outcome, .vo-key-outcome, .et-o, .task-num).success, .align-chip.match,
+  .align-chip.match > span:first-child, .vo-goal-badge, .gf-phase.is-now) {
+  color: var(--pill-solid-fg); background: var(--pill-solid); border-color: var(--pill-solid); }
+/* the danger tint: a failure, a data issue or an operator's mistake, hands hidden from the camera, a goal met only in
+   part or not at all */
+:is(.ep-card .row .issue-tag, aside.left .cam-label, aside.left .cam-cell.cam-exo .top-hud .cam-label,
+  .video-overlay .vo-time, .video-overlay .vo-arm, .video-overlay .vo-phrase .dest-chip, .video-overlay .vo-contrib,
+  .feed .ev .dest-chip, .feed .ev .contrib, .feed .ev.keyrow .ke-badge, .feed .ev.keyrow .ke-kind, .mo-row .ke-kind,
+  .dense-stats .ds-chip, .di-row .di-sev, .di-cat, .di-minor, .di-verified, .sg-rel .relpill, .mo-sev, .tc-pill, .ip-n,
+  table.et a.et-o, .recovery-overlay .ro-badge, .recovery-overlay .ro-fix-badge, .video-overlay .vo-key-badge,
+  .review-tag, .prompt-banner .gg-badge, .if-btn .if-n, .ep-card .row .outcome-tag, .feed .ev .outcome,
+  .task-row .outcome, .mo-row .outcome, .video-overlay .vo-key-outcome, .align-chip:not(:has(.ac-note)),
+  .align-chip:has(.ac-note) > span:first-child, .video-overlay .vo-goal-badge, .task-row .task-num,
+  .ego-status .es-pov, .ego-status .es-hand, .gf-phase):is(
+  :is(.outcome-tag, .outcome, .vo-key-outcome, .et-o, .task-num):is(.failure, .success_then_undone),
+  .issue-tag:is(.high, .medium, .low, .op), .di-row:is(.high, .medium) .di-sev, .di-block.op .di-sev,
+  .mo-sev:is(.high, .medium, .low, .try), .ro-badge.failed, .es-hand.hidden-hands, .align-chip.nomatch,
+  .align-chip.nomatch > span:first-child) {
+  color: var(--pill-danger-fg); background: var(--pill-danger); border-color: transparent; }
+/* a severity in its 64px column breaks between words, never inside one */
+.di-row .di-sev { overflow-wrap: normal; }
+/* the goal chip with a note is a white card holding the pill and the note, never a tinted box */
+.align-chip:has(.ac-note) { background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--r-md); color: var(--fg-2); }
 
 /* focus: one ring for every control, the site's */
 :focus-visible { outline: var(--focus); outline-offset: 2px; }
