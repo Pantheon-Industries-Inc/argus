@@ -41,6 +41,8 @@ def main(rig, recorded=True):
     text = text.replace(*NAMING)
     assert text.count(EMPTY_TIMELINE[0]) == 1
     text = text.replace(*EMPTY_TIMELINE)
+    assert text.count(COMPACT_REPLY[0]) == 1
+    text = text.replace(*COMPACT_REPLY)
     if rig != 'ego_head':
         for old, new in UNHELD_CONTACT + (UNHELD_CONTACT_HANDHELD if rig == 'handheld_gripper' else []):
             assert text.count(old) == 1, old[:60]
@@ -495,6 +497,20 @@ def test_every_undo_rule_says_when_a_result_must_hold(rig, given, steps):
     if not given and rig != 'ego_head':
         assert ('When that end state was reached and then lost before the recording moved on to other work, the '
                 'outcome is success_then_undone.') in s
+
+# An approved edit (2026-12-10) to every rig's header: the reply is asked for as compact JSON, because a reply laid out
+# like the shapes spent 22 to 29% of its answer tokens on whitespace.
+COMPACT_REPLY = ('follows after them.\n\n',
+                 'follows after them. Write the reply as compact JSON on one line, with no indentation, no line breaks '
+                 'and no spaces after separators; the shapes below are spread over lines only to be read.\n\n')
+
+
+@pytest.mark.parametrize('rig', RIGS)
+@pytest.mark.parametrize('given', [True, False])
+@pytest.mark.parametrize('recorded', [True, False])
+def test_every_request_asks_for_its_reply_as_compact_json_before_any_shape(rig, given, recorded):
+    got = text(rig, given, recorded)
+    assert got.count('compact JSON on one line') == 1 and got.index('compact JSON') < got.index('{')
 
 
 @pytest.mark.parametrize('rig', RIGS)
