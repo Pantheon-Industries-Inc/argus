@@ -267,6 +267,7 @@
  "tests/test_trusted_component_validity.py": 0.1,
  "tests/test_unknown_actor_groups.py": 1.3,
  "tests/test_unknown_signal_placement.py": 0.0,
+ "tests/test_unnamed_state.py": 2.0,
  "tests/test_unpaired_depth_viewer.py": 0.2,
  "tests/test_upload_sources.py": 1.6,
  "tests/test_uploader_notes_bound.py": 5.0,
