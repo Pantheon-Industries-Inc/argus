@@ -96,17 +96,59 @@ def note(ids: list[str]) -> str:
             "content is unchanged; only the layout is.")
 
 
+# A line of an episode's own text is sent once for the whole group when every member's text holds it word for word
+# and it is at least this long; shorter ones (a heading, "none.") stay where they are.
+SHARED_MIN_CHARS = 200
+SHARED_HEAD = ("TEXT THAT IS THE SAME FOR EVERY EPISODE IN THIS REQUEST, given once here instead of under each episode. "
+               "Each piece is marked [S<number>]. Where an episode's own text below says [S<number>], that piece belongs "
+               "there: read it in that place, exactly as if it were written out there.")
+
+
+def _lines(part: dict) -> list[str]:
+    return part['text'].split('\n') if part.get('type') == 'text' else []
+
+
+def shared_lines(ids: list[str], contents: dict[str, list]) -> list[str]:
+    """The lines of the episodes' own text (each request's parts after the shared instructions) that every one of ids
+    holds word for word, in the first episode's order. On a 50-episode SO-101 job they held most of each episode's
+    own text (its cameras, how its frames and motion rows read, the action semantics), sent once per member before."""
+    if len(ids) < 2:
+        return []
+    per = [[q for part in contents[n][1:] for q in _lines(part)] for n in ids]
+    common = set(per[0]).intersection(*map(set, per[1:]))
+    out = []
+    for q in per[0]:
+        if q in common and len(q) >= SHARED_MIN_CHARS and q not in out:
+            out.append(q)
+    return out
+
+
+def _marked(part: dict, marks: dict[str, str]) -> dict:
+    """part with each shared line replaced by its marker."""
+    if part.get('type') != 'text':
+        return part
+    return {**part, 'text': '\n'.join(marks.get(q, q) for q in _lines(part))}
+
+
 def content(ids: list[str], contents: dict[str, list]) -> list:
     """One request for the episodes ids from each episode's own request content (the harness's, unchanged): the
-    shared instructions once, the note, then each episode's other parts after its own header."""
+    shared instructions once, the lines every episode's own text repeats once (shared_lines, each marked [S<k>] and
+    its marker left where it was in each episode), the note, then each episode's other parts after its own header.
+    The repeated lines sit right after the instructions so that, with them, they form the prefix a provider caches
+    across a job's groups."""
     first = contents[ids[0]][0]
-    parts = [first, {'type': 'text', 'text': note(ids)}]
+    shared = shared_lines(ids, contents)
+    marks = {q: f'[S{k}]' for k, q in enumerate(shared, 1)}
+    parts = [first]
+    if shared:
+        parts.append({'type': 'text', 'text': SHARED_HEAD + '\n\n' + '\n\n'.join(f'{marks[q]} {q}' for q in shared)})
+    parts.append({'type': 'text', 'text': note(ids)})
     for name in ids:
         own = contents[name]
         if own[0] != first:
             raise ValueError(f"{name} does not share the group's instructions")
         parts.append({'type': 'text', 'text': f'=== EPISODE {name} ==='})
-        parts.extend(own[1:])
+        parts.extend(_marked(q, marks) for q in own[1:])
     parts.append({'type': 'text', 'text': f'=== END OF THE {len(ids)} EPISODES === Return the JSON object for every '
                                           'episode id, as the note before the episodes says.'})
     return parts

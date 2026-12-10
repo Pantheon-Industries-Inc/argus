@@ -233,3 +233,25 @@ def test_a_group_reply_splits_into_each_episodes_own_object():
     with pytest.raises(ValueError):
         groups.split({'episode_000001': {}}, ['episode_000001'], [])
     assert sum(groups.shares({'a': 7.0, 'b': 3.0, 'c': 0.0}).values()) == 1.0
+
+
+def test_a_group_sends_the_lines_every_episode_repeats_once_and_marks_where_each_one_was():
+    rule = 'RECORDED MOTION, one row per interval: ' + 'joints moved up to, largest move, gripper before>after. ' * 4
+    after = 'BETWEEN INSTANTS: reconstruct, do not smooth. ' * 6
+    instructions = {'type': 'text', 'text': 'INSTRUCTIONS ' * 500}
+    contents = {}
+    for i in range(2):
+        own = f'THE TASK: "brick {i} into the box"\n{rule}\n  0.00-1.00s | arm {i}.0, 0.{i}\n{after}'
+        contents[f'episode_{i}'] = [instructions, {'type': 'text', 'text': own},
+                                    {'type': 'image_url', 'image_url': {'url': f'data:image/jpeg;base64,{i}'}}]
+    ids = list(contents)
+    sent = groups.content(ids, contents)
+    text = '\n'.join(p['text'] for p in sent if p['type'] == 'text')
+    assert text.count(rule) == 1 and text.count(after) == 1          # once for the group, not once per episode
+    assert sent[0] == instructions and sent[1]['text'].startswith(groups.SHARED_HEAD)
+    assert f'[S1] {rule}' in sent[1]['text'] and f'[S2] {after}' in sent[1]['text']
+    for i, name in enumerate(ids):            # each episode keeps its own lines, in order, with a marker for each shared one
+        start = next(k for k, p in enumerate(sent) if p.get('text') == f'=== EPISODE {name} ===')
+        assert sent[start + 1]['text'] == f'THE TASK: "brick {i} into the box"\n[S1]\n  0.00-1.00s | arm {i}.0, 0.{i}\n[S2]'
+        assert sent[start + 2] == contents[name][2]
+    assert groups.content(ids[:1], contents)[3:-1] == contents[ids[0]][1:]       # a lone episode's text is never rewritten
