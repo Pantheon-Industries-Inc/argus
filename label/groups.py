@@ -3,8 +3,9 @@
 A short episode's request is mostly fixed cost: the shared instructions, and in the reply the reasoning that plans the
 answer. Measured on 2026-12-09 at GPT-6.1 Sol flex, high effort, one request per episode wrote 1,408 reasoning tokens
 per 7s SO-101 episode and 3,268 per 9s UMI episode; ten episodes to a request wrote 310 and 676 per episode. A grouped
-request sends the shared instructions once, then each episode's own text, frame grids and detail views under its own
-header, and asks for one object per episode on that episode's own clock. The reply is split, and every episode's
+request sends the shared instructions once, then the lines every episode's own text repeats, once, then each episode's
+own text, frame grids and detail views under its own header, and asks for one object per episode on that episode's
+own clock. The reply is split, and every episode's
 object is read by the same parser as a reply to its own request (label.harness read_reply), so each episode keeps its
 own record, labels, checks and board entry.
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 
 # An episode longer than this is labelled alone: its own frames already outweigh the fixed part of a request.
 GROUP_EPISODE_MAX_S = 60.0
@@ -96,17 +98,62 @@ def note(ids: list[str]) -> str:
             "content is unchanged; only the layout is.")
 
 
+# A line of an episode's own text is sent once for the whole group when every member's text holds it word for word
+# and it is at least this long; shorter ones (a heading, "none.") stay where they are.
+SHARED_MIN_CHARS = 200
+# A shared line is left in each episode's text as a line of its own marker, so an episode whose own text already holds
+# a line like that could not be read back: such a group repeats every line in full, as before.
+MARKER_LINE = re.compile(r'\[S\d+\]')
+SHARED_HEAD = ("TEXT THAT IS THE SAME FOR EVERY EPISODE IN THIS REQUEST, given once here instead of under each episode. "
+               "Each piece is marked [S<number>]. Where an episode's own text below says [S<number>], that piece belongs "
+               "there: read it in that place, exactly as if it were written out there.")
+
+
+def _lines(part: dict) -> list[str]:
+    return part['text'].split('\n') if part.get('type') == 'text' else []
+
+
+def shared_lines(ids: list[str], contents: dict[str, list]) -> list[str]:
+    """The lines of the episodes' own text (each request's parts after the shared instructions) that every one of ids
+    holds word for word, in the first episode's order. On a 50-episode SO-101 job they held most of each episode's
+    own text (its cameras, how its frames and motion rows read, the action semantics), sent once per member before."""
+    if len(ids) < 2:
+        return []
+    per = [[q for part in contents[n][1:] for q in _lines(part)] for n in ids]
+    if any(MARKER_LINE.fullmatch(q.strip()) for lines in per for q in lines):
+        return []
+    common = set(per[0]).intersection(*map(set, per[1:]))
+    out = []
+    for q in per[0]:
+        if q in common and len(q) >= SHARED_MIN_CHARS and q not in out:
+            out.append(q)
+    return out
+
+
+def _marked(part: dict, marks: dict[str, str]) -> dict:
+    """part with each shared line replaced by its marker."""
+    if part.get('type') != 'text':
+        return part
+    return {**part, 'text': '\n'.join(marks.get(q, q) for q in _lines(part))}
+
+
 def content(ids: list[str], contents: dict[str, list]) -> list:
     """One request for the episodes ids from each episode's own request content (the harness's, unchanged): the
-    shared instructions once, the note, then each episode's other parts after its own header."""
+    shared instructions once, the lines every episode's own text repeats once (shared_lines, each marked [S<k>] and
+    its marker left where it was in each episode), the note, then each episode's other parts after its own header."""
     first = contents[ids[0]][0]
-    parts = [first, {'type': 'text', 'text': note(ids)}]
+    shared = shared_lines(ids, contents)
+    marks = {q: f'[S{k}]' for k, q in enumerate(shared, 1)}
+    parts = [first]
+    if shared:
+        parts.append({'type': 'text', 'text': SHARED_HEAD + '\n\n' + '\n\n'.join(f'{marks[q]} {q}' for q in shared)})
+    parts.append({'type': 'text', 'text': note(ids)})
     for name in ids:
         own = contents[name]
         if own[0] != first:
             raise ValueError(f"{name} does not share the group's instructions")
         parts.append({'type': 'text', 'text': f'=== EPISODE {name} ==='})
-        parts.extend(own[1:])
+        parts.extend(_marked(q, marks) for q in own[1:])
     parts.append({'type': 'text', 'text': f'=== END OF THE {len(ids)} EPISODES === Return the JSON object for every '
                                           'episode id, as the note before the episodes says.'})
     return parts
