@@ -122,7 +122,7 @@ def test_flex_backs_off_for_about_four_minutes_and_a_standard_request_does_not(m
     tier.configure('flex', False)
     with pytest.raises(harness.DispatchError):
         harness.call_model_once(TEXT, SOL, 'high', 'sk-or-test', 10, 5)
-    assert len(sent) == harness.FLEX_UNPAID_ATTEMPTS and 200 <= sum(slept) <= 300
+    assert len(sent) == harness.FLEX_UNPAID_ATTEMPTS and 180 <= sum(slept) <= 370
     def rejected(request, timeout):
         sent.append(json.loads(request.data))
         reject(request, 429, {'error': {'message': 'rate limited'}})
@@ -132,6 +132,28 @@ def test_flex_backs_off_for_about_four_minutes_and_a_standard_request_does_not(m
     with pytest.raises(harness.DispatchError):
         harness.call_model_once(TEXT, SOL, 'high', 'sk-or-test', 10, 5)
     assert len(sent) == harness.RATE_LIMIT_ATTEMPTS     # a standard-tier rate limit waits on its own budget
+
+
+def test_flex_waits_are_random_within_a_capped_doubling_window_so_requests_turned_away_together_spread(monkeypatch):
+    """2026-12-09: 349 of 400 flex requests sent at once were turned away, and every one came back on the same 4, 8,
+    16s schedule, together again. Each wait is a random point in the second half of a window that doubles from 4s up
+    to FLEX_BACKOFF_CAP_S, so two runs of the same rejections wait differently, and no wait passes the cap."""
+    runs = []
+    monkeypatch.setenv('ARGUS_FLEX_ATTEMPTS', '12')
+    for _ in range(2):
+        slept, sent = [], []
+        monkeypatch.setattr(harness.time, 'sleep', slept.append)
+        monkeypatch.setattr(harness.urllib.request, 'urlopen', provider_for(SOL, sent, rejections=99))
+        tier.configure('flex', False)
+        with pytest.raises(harness.DispatchError) as caught:
+            harness.call_model_once(TEXT, SOL, 'high', 'sk-or-test', 10, 5)
+        assert caught.value.verified_unpaid and len(sent) == 12 and all(b['service_tier'] == 'flex' for b in sent)
+        assert len(slept) == 11
+        for n, wait in enumerate(slept):
+            window = min(harness.FLEX_BACKOFF_CAP_S, 4.0 * 2 ** n)
+            assert window / 2 <= wait <= window
+        runs.append(slept)
+    assert runs[0] != runs[1]
 
 
 def test_with_the_fallback_a_lasting_rejection_is_sent_once_at_standard_and_counted(monkeypatch):
@@ -346,3 +368,22 @@ def test_any_other_empty_200_stays_a_possibly_billed_call(monkeypatch, service_t
 
 def test_the_rejection_is_read_inside_an_error_field_too():
     assert tier.is_capacity_rejection({'error': FLEX_BUSY}) and tier.is_capacity_rejection(FLEX_BUSY)
+
+
+def test_a_run_that_cannot_wait_sets_how_many_flex_rejections_it_takes_before_the_fallback(monkeypatch):
+    """A large job needs its requests answered in minutes, and flex capacity can stay short for longer (2026-12-09,
+    OpenRouter "openai/gpt-6.1-sol is temporarily rate-limited upstream" on requests at 150 in flight).
+    ARGUS_FLEX_ATTEMPTS=2 sends a lasting rejection to the standard tier after one retry a few seconds later, not after
+    about 4 minutes; unset, the run keeps FLEX_UNPAID_ATTEMPTS."""
+    slept, sent = [], []
+    monkeypatch.setattr(harness.time, 'sleep', slept.append)
+    monkeypatch.setattr(harness.urllib.request, 'urlopen', provider_for(SOL, sent, rejections=99))
+    monkeypatch.setenv('ARGUS_FLEX_ATTEMPTS', '2')
+    tier.configure('flex', True)
+    harness.call_model_once(TEXT, SOL, 'high', 'sk-or-test', 10, 5)
+    assert [b.get('service_tier') for b in sent] == ['flex', 'flex', None] and sum(slept) < 30
+    assert tier.counts()['fell_back'] == 1
+    monkeypatch.delenv('ARGUS_FLEX_ATTEMPTS')
+    assert harness.flex_unpaid_attempts() == harness.FLEX_UNPAID_ATTEMPTS
+    monkeypatch.setenv('ARGUS_FLEX_ATTEMPTS', '0')
+    assert harness.flex_unpaid_attempts() == 1

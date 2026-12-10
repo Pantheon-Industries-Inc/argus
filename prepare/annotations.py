@@ -1,5 +1,6 @@
 """Recorded index tables supply attributed annotations, never inferred labels or arm state."""
 from collections import defaultdict
+from collections.abc import Mapping
 import json
 import math
 from pathlib import Path
@@ -331,13 +332,18 @@ def language_spans(values, times, source, column, *, frame_indices=None):
 
 def metadata_value(value):
     """JSON representations of recorded metadata types, with binary and datetime types kept explicit."""
+    return _metadata_leaves(original(value))
+
+
+def _metadata_leaves(value):
+    """metadata_value of a value original() has already converted: converting it again changes nothing, so the tree is
+    walked once rather than converted again at every level of it."""
     import datetime
     import decimal
-    value = original(value)
     if isinstance(value, dict):
-        return {k: metadata_value(v) for k, v in value.items()}
+        return {k: _metadata_leaves(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [metadata_value(v) for v in value]
+        return [_metadata_leaves(v) for v in value]
     if isinstance(value, bytes):
         return {'recorded_type': 'bytes', 'hex': value.hex()}
     if isinstance(value, (datetime.date, datetime.time)):
@@ -353,47 +359,47 @@ def metadata_value(value):
     return value
 
 
+LAZY_TABLE_BYTES = 1 << 20      # a parquet metadata table over this in arrow is kept in a memory-mapped copy instead
+
+
 def episode_metadata(meta, read_jsonl):
-    """Full metadata claims by explicit episode owner. Unassigned malformed rows never acquire an owner."""
-    import pandas as pd
+    """Full metadata claims by explicit episode owner. Unassigned malformed rows never acquire an owner.
+
+    The rows of a parquet table stay in arrow and become claims only when their owner is read (EpisodeMetadata). As
+    Python objects one row of lerobot/droid_1.0.1's meta/episodes (331 columns, 310 of them per-episode statistics)
+    takes about 157KB against 11KB in arrow, so its 95k episodes took more than 21GB to plan."""
     from prepare.formats import names_annotation, recorded_index
     meta = Path(meta)
     paths = set(meta.glob('*.jsonl')) | set(meta.glob('*.parquet'))
     paths |= set((meta / 'episodes').rglob('*.parquet'))
-    owned, unassigned = {}, []
+    owned, unassigned, tables = {}, [], []
     for path in sorted(paths):
-        try:
-            if path.suffix == '.jsonl':
-                read_jsonl(path)
-                rows = []
-                # Retain malformed physical lines independently of the readable object rows.
-                for number, line in enumerate(path.read_text(encoding='utf-8-sig', errors='replace').splitlines()):
-                    if not line.strip():
-                        continue
+        catalog = _episode_catalog(path, meta) or names_annotation(path.name)
+        if path.suffix != '.jsonl':
+            try:
+                table = RowTable(path)
+            except Exception:  # noqa: BLE001 - read again as before, so a table that does not read is named the same way
+                table = None
+            if table is not None:
+                if not table.has_owner() and not catalog:
+                    continue
+                number_of_table = len(tables)
+                tables.append(table)
+                for number, value in enumerate(table.owner_cells()):
                     try:
-                        value = json.loads(line)
-                        valid = isinstance(value, dict)
-                    except ValueError:
-                        valid = False
-                    if valid:
-                        rows.append((number, value))
-                    else:
-                        unassigned.append({'source': str(path), 'line': number + 1, 'raw_text': line,
-                                           'why': 'not a JSON object; no episode owner can be established'})
-            else:
-                with pd.option_context("future.infer_string", False):
-                    df = pd.read_parquet(path)
-                rows = []
-                for number, index in enumerate(df.index):
-                    row = {k: original(df[k].iloc[number]) for k in df.columns}
-                    if df.index.name is not None:
-                        row.setdefault(df.index.name, original(index))
-                    rows.append((number, row))
+                        owner = recorded_index(value)
+                    except (TypeError, ValueError) as error:
+                        unassigned.append({**table.claim(number), 'why': f'{error}; no episode owner can be established'})
+                        continue
+                    owned.setdefault(owner, {}).setdefault(str(path), []).append((number_of_table, number))
+                continue
+        try:
+            rows = _jsonl_rows(path, read_jsonl, unassigned) if path.suffix == '.jsonl' else _parquet_rows(path)
         except Exception as error:  # noqa: BLE001 - any table that does not read is named in unassigned
             unassigned.append({'source': str(path), 'why': f'metadata table read failed ({error})'})
             continue
         for number, row in rows:
-            if 'episode_index' not in row and not (_episode_catalog(path, meta) or names_annotation(path.name)):
+            if 'episode_index' not in row and not catalog:
                 continue
             claim = {'source': str(path), 'row': number, 'fields': metadata_value(row)}
             try:
@@ -403,4 +409,233 @@ def episode_metadata(meta, read_jsonl):
                 continue
             owned.setdefault(owner, {}).setdefault(str(path), []).append(claim)
     unassigned.sort(key=lambda x: (x["source"], x.get("row", x.get("line", 1) - 1)))
-    return owned, unassigned
+    return EpisodeMetadata(owned, tables), unassigned
+
+
+def _jsonl_rows(path, read_jsonl, unassigned):
+    read_jsonl(path)
+    rows = []
+    # Retain malformed physical lines independently of the readable object rows.
+    for number, line in enumerate(path.read_text(encoding='utf-8-sig', errors='replace').splitlines()):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+            valid = isinstance(value, dict)
+        except ValueError:
+            valid = False
+        if valid:
+            rows.append((number, value))
+        else:
+            unassigned.append({'source': str(path), 'line': number + 1, 'raw_text': line,
+                               'why': 'not a JSON object; no episode owner can be established'})
+    return rows
+
+
+def _parquet_rows(path):
+    """Every row of a table pandas reads whole, as episode_metadata read them before RowTable: only a table RowTable
+    could not read comes here, to be named with the error pandas gives."""
+    import pandas as pd
+    with pd.option_context("future.infer_string", False):
+        df = pd.read_parquet(path)
+    return list(enumerate(_frame_rows(df)))
+
+
+def _frame_rows(df):
+    """The rows of a DataFrame read from a metadata table, each cell as original() gives it and a named index as a
+    field of its own. A column's cells are taken as iloc gives them (Series._ixs is self._values[i]), once per column
+    rather than through iloc once per cell."""
+    cols = [(k, df[k]._values) for k in df.columns] if df.columns.is_unique else None
+    out = []
+    for number, index in enumerate(df.index):
+        row = ({k: original(values[number]) for k, values in cols} if cols is not None else
+               {k: original(df[k].iloc[number]) for k in df.columns})
+        if df.index.name is not None:
+            row.setdefault(df.index.name, original(index))
+        out.append(row)
+    return out
+
+
+class RowTable:
+    """One parquet metadata table, held in arrow and turned into rows one at a time, each exactly as pandas reads it
+    from the whole table. Two things differ between a one-row slice and the whole table: an integer column that holds
+    a null anywhere reads as float (so it is cast before the slice is read), and a range index restarts at the slice
+    (so its value is put back). A table over LAZY_TABLE_BYTES is written once to an uncompressed arrow file and
+    memory-mapped, so it costs no memory in the planner or in each episode's reader, which gets it pickled."""
+
+    def __init__(self, path):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        self.path = str(path)
+        table = pq.read_table(path)
+        self.names = list(table.column_names)
+        self.rows = table.num_rows
+        indexes = (table.schema.pandas_metadata or {}).get('index_columns') or []
+        self.range = next((c for c in indexes if isinstance(c, dict) and c.get('kind') == 'range'), None)
+        self.cast = [i for i, col in enumerate(table.columns) if col.null_count and pa.types.is_integer(col.type)]
+        self._columns = {}
+        if table.nbytes > LAZY_TABLE_BYTES:
+            self._table, self.copy = None, _arrow_copy(path, table)
+        else:
+            self._table, self.copy = table, None
+        if self.rows:
+            self.frame(0)            # a table whose types pandas cannot read is named now, when it is read, as before
+
+    def __getstate__(self):
+        return {**self.__dict__, '_table': None if self.copy else self._table, '_columns': {}}
+
+    def table(self):
+        if self._table is None:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+            if not Path(self.copy).exists():         # another machine: copied again from the upload's own table
+                self.copy = _arrow_copy(self.path, pq.read_table(self.path))
+            self._table = pa.ipc.open_file(pa.memory_map(self.copy)).read_all()
+        return self._table
+
+    def frame(self, number, columns=None):
+        import pandas as pd
+        import pyarrow as pa
+        part = self.table().slice(number, 1)
+        for i in self.cast:
+            part = part.set_column(i, part.schema.field(i).name, part.column(i).cast(pa.float64()))
+        if columns is not None:
+            part = part.select(columns)
+        with pd.option_context("future.infer_string", False):
+            df = part.to_pandas()
+        if self.range is not None:
+            first = self.range['start'] + self.range['step'] * number
+            df.index = pd.RangeIndex(first, first + self.range['step'], self.range['step'], name=self.range.get('name'))
+        return df
+
+    def row(self, number):
+        return _frame_rows(self.frame(number))[0]
+
+    def claim(self, number):
+        return {'source': self.path, 'row': number, 'fields': metadata_value(self.row(number))}
+
+    def has_owner(self):
+        """Whether rows carry an episode_index field: a column, or a range index of that name."""
+        return 'episode_index' in self.names or (self.range or {}).get('name') == 'episode_index'
+
+    def owner_cells(self):
+        """Each row's episode_index as the row gives it (None where the table records none)."""
+        if 'episode_index' in self.names:
+            return self.column('episode_index')
+        if self.has_owner():
+            return [self.range['start'] + self.range['step'] * n for n in range(self.rows)]
+        return [None] * self.rows
+
+    def fields(self, number, keys):
+        """The fields of one row's claim restricted to keys, read a column at a time."""
+        row = {k: self.column(k)[number] for k in keys if k in self.names}
+        if self.range is not None and self.range.get('name') in keys and self.range['name'] not in row:
+            row[self.range['name']] = self.range['start'] + self.range['step'] * number
+        return metadata_value(row)
+
+    def column(self, name):
+        """A column's cells, each as row() gives it, read once from the whole table. A column of that name that
+        is the table's index or is recorded twice is read row by row."""
+        if name not in self._columns:
+            import pandas as pd
+            import pyarrow as pa
+            if self.names.count(name) != 1:
+                self._columns[name] = [self.row(n).get(name) for n in range(self.rows)]
+            else:
+                i = self.names.index(name)
+                col = self.table().column(i)
+                if i in self.cast:
+                    col = col.cast(pa.float64())
+                with pd.option_context("future.infer_string", False):
+                    df = pa.table({name: col}).to_pandas()
+                values = df[name]._values
+                self._columns[name] = [original(values[n]) for n in range(self.rows)]
+        return self._columns[name]
+
+
+def _arrow_copy(path, table) -> str:
+    """An uncompressed arrow copy of a metadata table under ARGUS_METADATA_CACHE (the system temporary folder when
+    unset), named for the table's path, size and modification time; copies a day old are removed."""
+    import hashlib
+    import os
+    import tempfile
+    import time
+    import pyarrow as pa
+    stat = Path(path).stat()
+    key = hashlib.sha1(f'{Path(path).resolve()}|{stat.st_size}|{stat.st_mtime_ns}'.encode()).hexdigest()[:24]
+    folder = Path(os.environ.get('ARGUS_METADATA_CACHE') or Path(tempfile.gettempdir()) / 'argus-metadata')
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / f'{key}.arrow'
+    if not out.exists():
+        for old in folder.glob('*.arrow'):
+            try:
+                if time.time() - old.stat().st_mtime > 86400:
+                    old.unlink()
+            except OSError:
+                pass
+        part = folder / f'{key}.{os.getpid()}.part'
+        with pa.OSFile(str(part), 'wb') as sink, pa.ipc.new_file(sink, table.schema) as writer:
+            writer.write_table(table)
+        os.replace(part, out)
+    return str(out)
+
+
+class EpisodeMetadata(Mapping):
+    """episode owner -> {source path: [claim, ...]}, as episode_metadata built it before RowTable: a claim of a jsonl
+    table is kept as it is, and one of a parquet table is read from its RowTable each time its owner is asked for."""
+
+    def __init__(self, owned, tables):
+        self._owned, self._tables = owned, tables
+
+    def __getitem__(self, owner):
+        return {path: [self._tables[r[0]].claim(r[1]) if isinstance(r, tuple) else r for r in rows]
+                for path, rows in self._owned[owner].items()}
+
+    def __iter__(self):
+        return iter(self._owned)
+
+    def __len__(self):
+        return len(self._owned)
+
+    def __contains__(self, owner):
+        return owner in self._owned
+
+    def fields(self, keys):
+        """Every claim's fields restricted to keys, in the order iterating every owner's claims gives them: a parquet
+        table's fields are read a column at a time, never a whole row."""
+        for files in self._owned.values():
+            for rows in files.values():
+                for r in rows:
+                    if not isinstance(r, tuple):
+                        yield _restricted(r, keys)
+                        continue
+                    yield self._tables[r[0]].fields(r[1], keys)
+
+    def owner_fields(self, owner, keys):
+        """{source path: [the fields of each of its claims of this owner, restricted to keys]}."""
+        return {path: [self._tables[r[0]].fields(r[1], keys) if isinstance(r, tuple) else _restricted(r, keys)
+                       for r in rows] for path, rows in self._owned.get(owner, {}).items()}
+
+    def sources(self, owner):
+        """The source paths of an owner's claims, in order."""
+        return list(self._owned.get(owner, {}))
+
+
+def _restricted(claim, keys):
+    fields = claim.get('fields') if isinstance(claim, dict) else None
+    return {k: fields[k] for k in keys if k in fields} if isinstance(fields, dict) else fields
+
+
+def owner_fields(metadata, owner, keys):
+    """{source path: [each claim's fields restricted to keys]} of one owner, from episode_metadata's mapping or a
+    plain {owner: {path: [claim]}} dict, without building the claims' other fields."""
+    if isinstance(metadata, EpisodeMetadata):
+        return metadata.owner_fields(owner, keys)
+    return {path: [_restricted(c, keys) for c in rows] for path, rows in (metadata or {}).get(owner, {}).items()}
+
+
+def owner_sources(metadata, owner):
+    """The source paths of one owner's claims, without building them."""
+    if isinstance(metadata, EpisodeMetadata):
+        return metadata.sources(owner)
+    return list((metadata or {}).get(owner, {}))

@@ -101,6 +101,24 @@ def depth_clip(mp4_dir: Path, eid: str, cam: str) -> Path:
     return clip_path(mp4_dir, eid, DEPTH + cam)
 
 
+AUDIO = "audio"      # the episode's sound, one m4a per microphone: audio/<microphone>/<episode>.m4a
+
+
+def audio_clip(mp4_dir: Path, eid: str, mic: str) -> Path:
+    """One microphone's sound for an episode, cut to the board's clock (cut_audio): what board/serve.py's api/audio
+    and board/static.py read."""
+    return mp4_dir / AUDIO / mic / f"{eid}.m4a"
+
+
+def audio_clips(mp4_dir: Path, eid: str) -> dict:
+    """{microphone: its cut sound} for the episode, the ones written."""
+    root = mp4_dir / AUDIO
+    if not root.is_dir():
+        return {}
+    return {d.name: audio_clip(mp4_dir, eid, d.name) for d in sorted(root.iterdir())
+            if d.is_dir() and audio_clip(mp4_dir, eid, d.name).is_file()}
+
+
 def clip_paths(mp4_dir: Path, eid: str, cams=CAMS) -> dict:
     return {c: clip_path(mp4_dir, eid, c) for c in cams}
 
@@ -998,6 +1016,65 @@ def depth_jobs(ep_dir: Path, mp4_dir: Path, force: bool, prefix: str = "") -> li
     return jobs
 
 
+AUDIO_ENC_TAG = "argus-audio-aac128k-boardclock-v1"
+
+
+def audio_name(signal: str) -> str:
+    """A microphone's folder name: its signal name with anything but letters, digits, dot, dash and underscore as _."""
+    import re
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(signal)).lstrip(".")
+    return name or "microphone"
+
+
+def audio_jobs(ep_dir: Path, mp4_dir: Path, force: bool, prefix: str = "") -> list:
+    """Pending sound clips: (source file, its time at the board clock's 0, the episode's length, out, tag) for each
+    microphone in audio.json (prepare/formats.py write_audio). The board clock is the episode clock less
+    context.json clock_zero_s (clip_times), so file time = offset_s + clock_zero_s + board time. A clip already cut
+    from the same file at the same times is kept."""
+    aj = ep_dir / "audio.json"
+    if not aj.exists():
+        return []
+    ctx = _context(ep_dir)
+    eid = board_name(ep_dir.name, prefix)
+    dur = float(episode_seconds(ctx, ep_dir=ep_dir))
+    jobs = []
+    for signal, e in json.loads(aj.read_text()).items():
+        src = Path(e["path"])
+        start = float(e["offset_s"]) + float(ctx.get("clock_zero_s") or 0.0)
+        out = audio_clip(mp4_dir, eid, audio_name(signal))
+        tag = f"{AUDIO_ENC_TAG}|{src}|{start:.6f}|{dur:.6f}"
+        if not force and out.exists() and out.stat().st_size > 0:
+            import av
+            try:
+                with av.open(str(out)) as a:
+                    if a.metadata.get("description") == tag:
+                        continue
+            except (OSError, av.error.FFmpegError):
+                pass
+        jobs.append((src, start, dur, out, tag))
+    return jobs
+
+
+def cut_audio(src: Path, start: float, dur: float, out: Path, ffmpeg: str, tag: str = AUDIO_ENC_TAG) -> None:
+    """The board's sound for one microphone: dur seconds of src from file time start, as AAC in an m4a whose 0 is the
+    board clock's 0, so the page plays it at the main video's currentTime. Sound the file does not hold (it starts
+    after the clock's 0, or ends before the episode does) is silence, so the clip always spans the episode."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = temporary_path(out, ".m4a")
+    pre = ["-ss", f"{start:.6f}"] if start > 0 else []
+    filters = ([f"adelay={-start * 1000:.3f}:all=1"] if start < 0 else []) + ["apad"]
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *pre, "-i", str(src), "-map", "0:a:0",
+           "-vn", "-af", ",".join(filters), "-t", f"{dur:.6f}", "-c:a", "aac", "-b:a", "128k",
+           "-metadata", f"description={tag}", "-movflags", "+faststart", str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(120.0, 4 * dur))
+        if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+            raise RuntimeError(f"the sound could not be cut: {(r.stderr or '').strip()[-300:]}")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 # errors of the machine a clip is cut on, never of its video: a full disk, a quota, a read-only disk, no memory, too
 # many open files. ffmpeg prints them in the same words as os.strerror.
 MACHINE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.ENOMEM, errno.EMFILE, errno.ENFILE})
@@ -1748,6 +1825,21 @@ def main() -> int:
                     sys.stderr.write(f"depth clip FAIL {out}: {str(e)[:160]}\n")
                     record_depth(d, cam, [depth_failed(d, cam, e)])
         print(f"clips: depth ok={dok} fail={len(djobs) - dok}")
+    # each microphone's sound on the board clock, after the colour clips, whose dropped cameras may move that clock
+    # (clock_zero_s); a sound that cannot be cut costs only its switch on the page, which offers it once it loads
+    ajobs = [] if args.decode_only else [j for d in ep_dirs if d.name not in failed and d.name not in stopped
+                                         for j in audio_jobs(d, args.out, args.force, args.name_prefix)]
+    if ajobs:
+        aok = 0
+        with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+            futs = {ex.submit(cut_audio, src, start, dur, out, ffmpeg, tag): out for (src, start, dur, out, tag) in ajobs}
+            for f in as_completed(futs):
+                try:
+                    f.result()
+                    aok += 1
+                except Exception as e:  # noqa: BLE001 - one sound's failure is named, the others are cut
+                    sys.stderr.write(f"sound clip FAIL {futs[f]}: {str(e)[:160]}\n")
+        print(f"clips: sound ok={aok} fail={len(ajobs) - aok}")
     # an episode none of whose cameras decodes costs only itself, never the rest (set_aside_failed); the step fails
     # only when no episode came out at all
     args.out.mkdir(parents=True, exist_ok=True)

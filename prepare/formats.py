@@ -136,6 +136,7 @@ import collections
 import dataclasses
 import json
 import os
+import pickle
 import re
 import unicodedata
 import sys
@@ -282,6 +283,23 @@ def add_issue(ctx: dict, kind: str, what: str, camera: str | None = None, signal
 ARCHIVE_RE = re.compile(r"\.(zip|tar|tar\.gz|tgz|tar\.bz2|tbz2?|tar\.xz|txz)$", re.I)
 UNPACK_MAX_BYTES = int(float(os.environ.get("UPLOAD_UNPACK_MAX_GB", 40)) * 1e9)
 UNPACK_MAX_FILES = int(os.environ.get("UPLOAD_MAX_FILES", 20000))
+# free disk an unpack always leaves on the volume it writes to (Data Review passes its own reserve); an upload unpacks
+# at most to what the volume has free above it, so a small archive that expands far past its size never fills a disk
+UNPACK_MIN_FREE = int(float(os.environ.get("UPLOAD_UNPACK_MIN_FREE_GB", 5)) * 1e9)
+UNPACK_RECHECK = 256 << 20         # free space is read again after this many bytes, for other writers on the volume
+
+
+def _free_bytes(where: Path) -> int:
+    import shutil
+    where = Path(where)
+    while not where.exists() and where != where.parent:
+        where = where.parent
+    return shutil.disk_usage(where).free
+
+
+def _short_of_disk(name: str) -> "UnpackLimit":
+    return UnpackLimit(f"{name} unpacks to more than the disk has room for right now, so it was not unpacked. Please "
+                       "try again later.")
 
 
 def _member_parts(name: str) -> list[str] | None:
@@ -608,6 +626,24 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
         archives = [p for p in files_under(root) if ARCHIVE_RE.search(p.name)]
         base_of = {a: a.parent for a in archives}
     notes, total, count, depth = [], 0, 0, {a: 0 for a in archives}
+    # the bytes this upload may unpack: its own ceiling, or what the volume has free above its reserve when that is less
+    volume = Path(dest) if root.is_file() else root
+    room = _free_bytes(volume) - UNPACK_MIN_FREE
+    limit = min(UNPACK_MAX_BYTES, room)
+    checked = 0
+
+    def over(name: str, n: int) -> None:
+        # n bytes unpacked so far, this member's included: past the upload's ceiling, past the room the volume had,
+        # or (read again every UNPACK_RECHECK bytes) the volume now holding less than its reserve
+        nonlocal checked
+        if n > UNPACK_MAX_BYTES:
+            raise UnpackLimit(f"{name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+        if n > limit:
+            raise _short_of_disk(name)
+        if n - checked >= UNPACK_RECHECK:
+            checked = n
+            if _free_bytes(volume) < UNPACK_MIN_FREE:
+                raise _short_of_disk(name)
     for a in archives:                          # grows as archives inside archives are unpacked
         # Everything an archive does on the filesystem is inside its own boundary, and everything a member does inside
         # the member's, so a path the filesystem refuses (too long for it, not writable) costs that archive or member
@@ -641,6 +677,14 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                 # a member whose name is refused is never written, but it still had to be read, so it counts
                 raise UnpackLimit(f"{a.name} holds more than one upload can: at most {UNPACK_MAX_FILES:,} files "
                                  f"and {UNPACK_MAX_BYTES / 1e9:.0f} GB unpacked")
+            # what the archive declares, before a byte is written; what each member really yields is counted again
+            # while it streams (over), so one that declares less than it holds stops at the same limit
+            declared = total + sum(m[1] for m in members) + sum(u[2] for u in unverified)
+            if declared > UNPACK_MAX_BYTES:
+                raise UnpackLimit(f"{a.name} holds more than one upload can: at most {UNPACK_MAX_FILES:,} files "
+                                  f"and {UNPACK_MAX_BYTES / 1e9:.0f} GB unpacked")
+            if declared > limit:
+                raise _short_of_disk(a.name)
             members = [m for m in members if not any(hidden_part(x) for x in m[0])]
             tops = {m[0][0] if len(m[0]) > 1 else "" for m in members}
             base = base_of[a] if len(tops) == 1 and "" not in tops else base_of[a] / ARCHIVE_RE.sub("", a.name)
@@ -669,8 +713,7 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                     with opener() as src, target.open('xb') as dst:
                         while buf := src.read(1 << 20):
                             got += len(buf)
-                            if total + got > UNPACK_MAX_BYTES:
-                                raise UnpackLimit(f"{a.name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+                            over(a.name, total + got)
                             dst.write(buf)
                 except UnpackLimit:
                     raise
@@ -721,8 +764,7 @@ def _unpack_archives(root: Path, dest: Path) -> tuple[Path, list[str], list[Path
                                 if not buf:
                                     break
                                 got += len(buf)
-                                if total + got > UNPACK_MAX_BYTES:
-                                    raise UnpackLimit(f"{a.name} unpacks to more than {UNPACK_MAX_BYTES / 1e9:.0f} GB")
+                                over(a.name, total + got)
                                 dst.write(buf)
                         tmp.replace(target)
                         tmp = None
@@ -922,6 +964,17 @@ def inside(root: Path, p: Path) -> Path:
     if q != r and r not in q.parents:
         raise ValueError(f"the dataset refers to a file outside the upload ({p})")
     return q
+
+
+def rel_posix(p: Path, base: Path) -> str:
+    """p as a POSIX path relative to base. inside() and the metadata sets give resolved paths, while a dataset's root
+    stays as the caller named it, so the two differ when the upload's path holds a link (Modal mounts its volume at
+    /data/jobs, a link to /__modal/volumes/<id>): then both are compared resolved."""
+    p, base = Path(p), Path(base)
+    try:
+        return p.relative_to(base).as_posix()
+    except ValueError:
+        return p.resolve().relative_to(base.resolve()).as_posix()
 
 
 def video_stream(c, path: Path):
@@ -1266,9 +1319,11 @@ def record_state_groups(ctx: dict, groups: list[tuple]) -> None:
     Each seven value group has its own identity. Conflicting claims never establish a wrist mapping, and
     repeated side labels identify separate groups without proving which one belongs to a mounted camera."""
     identities = []
-    for source, names, dims in groups:
-        for start in range(0, dims, JOINT_DIMS):
-            identities.append(recorded_state_identity(source, names[start:start + JOINT_DIMS] if names else None))
+    for source, names, dims, *width in groups:
+        # a group is read by JOINT_DIMS values per arm, or by the width of its arms (state_arm_width) when it gives one
+        width = width[0] if width and width[0] else JOINT_DIMS
+        for start in range(0, dims, width):
+            identities.append(recorded_state_identity(source, names[start:start + width] if names else None))
     ctx["state_identities"] = identities
     if len(identities) == 1:
         ctx.update(state_identity=identities[0], state_side=identities[0]["side"])
@@ -1298,9 +1353,10 @@ def record_state_groups(ctx: dict, groups: list[tuple]) -> None:
             f"({claims}). Each keeps its group number and values; no mounted camera is assigned to any group.")
 
 
-def record_state_identity(ctx: dict, source=None, names=None, dims: int = JOINT_DIMS) -> None:
-    """Record the ordered groups of one state vector through the same rule as split source streams."""
-    record_state_groups(ctx, [(source, names, dims)])
+def record_state_identity(ctx: dict, source=None, names=None, dims: int = JOINT_DIMS, width: int = JOINT_DIMS) -> None:
+    """Record the ordered groups of one state vector, width values per arm, through the same rule as split source
+    streams."""
+    record_state_groups(ctx, [(source, names, dims, width)])
 
 
 def is_mount_named(name: str) -> bool:
@@ -1812,13 +1868,76 @@ def files_by_name(d: Path) -> dict[str, list[Path]]:
     """The files of folder d by their lower case names, hidden files left out (hidden_part) as every reader leaves
     them. A note is looked up by its name in any case (Instruction.TXT is instruction.txt), one rule whether the
     filesystem tells case apart or not; on one that does not, a lookup by the lower case name had found the file while
-    the listing of what was read held the other spelling. Lower case, not casefold, as read.js can only lowercase."""
+    the listing of what was read held the other spelling. Lower case, not casefold, as read.js can only lowercase.
+    While convert runs, a folder of the upload is listed once (upload_listings); callers only read the result."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is not None and (got := kept["files"].get(Path(d))) is not None:
+        return got
     out: dict[str, list[Path]] = {}
     if Path(d).is_dir():
         for p in sorted(Path(d).iterdir()):
             if p.is_file() and not hidden_part(p.name):
                 out.setdefault(p.name.lower(), []).append(p)
+    if kept is not None and _keepable(kept, d):
+        kept["files"][Path(d)] = out
     return out
+
+
+# What convert has learned about the upload's folders: their files (files_by_name), the trees under its metadata
+# folders (_tree) and where each path resolves to (_resolved). The upload is not written to while convert reads it
+# (readers write into out, and staging happens before), so each is looked up once per convert rather than once per
+# episode per look: a LeRobot episode's notes are looked for in every camera folder of its chunk, each of about a
+# thousand videos, five times while planning and once more when its notes are added, which made planning and finishing
+# grow with the square of the upload's episodes. Folders at or under out, and out's own parent, are never kept: those
+# are written while convert runs.
+import contextlib  # noqa: E402
+import contextvars  # noqa: E402
+import functools  # noqa: E402
+
+_UPLOAD_LISTINGS = contextvars.ContextVar("upload_listings", default=None)
+
+
+@contextlib.contextmanager
+def upload_listings(out: Path):
+    """Keep the upload's folder listings, file trees and resolved paths for the duration of the block (one convert)."""
+    out = Path(out).absolute()
+    token = _UPLOAD_LISTINGS.set({"out": out, "files": {}, "trees": {}, "resolved": {}, "owners": {}})
+    try:
+        yield
+    finally:
+        _UPLOAD_LISTINGS.reset(token)
+
+
+def _keepable(kept: dict, path) -> bool:
+    """Whether what is learned about path may be kept: it is not where convert writes."""
+    p = Path(path)
+    p = p if p.is_absolute() else p.absolute()
+    out = kept["out"]
+    return not (p == out.parent or p == out or out in p.parents)
+
+
+def _tree(d: Path) -> list[Path]:
+    """sorted(d.rglob("*")), listed once per convert (upload_listings)."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is not None and (got := kept["trees"].get(Path(d))) is not None:
+        return got
+    got = sorted(Path(d).rglob("*"))
+    if kept is not None and _keepable(kept, d):
+        kept["trees"][Path(d)] = got
+    return got
+
+
+def _resolved(p: Path) -> Path:
+    """p.resolve(), looked up once per convert (upload_listings)."""
+    kept = _UPLOAD_LISTINGS.get()
+    if kept is None:
+        return p.resolve()
+    got = kept["resolved"].get(p)
+    if got is None:
+        got = p.resolve()
+        if _keepable(kept, p):
+            kept["resolved"][p] = got
+    return got
 
 
 def folder_json(d: Path) -> list[Path]:
@@ -1844,8 +1963,8 @@ def note_files(item: dict) -> list[Path]:
         if d not in listing:
             listing[d] = files_by_name(d)
         for p in listing[d].get(n.lower(), []):
-            if p.resolve() not in seen:
-                seen.add(p.resolve())
+            if _resolved(p) not in seen:
+                seen.add(_resolved(p))
                 out.append(p)
     return out
 
@@ -2036,9 +2155,7 @@ def episode_notes(item: dict) -> dict:
     camera_owned = {p for p in files for f in item.get("camera_files") or []
                     if p.parent == Path(f).parent and p.stem.lower() == Path(f).stem.lower()}
     # An actual episode folder keeps its primary note; a container alias cannot give a shared folder that rank.
-    folder_owners = {owner for owners in nf["names"].names.values() for owner in owners
-                     if owner is not None} if nf else set()
-    folder_episode = nf and not item.get("side_metadata") and folder_owners == {nf["episode"]}
+    folder_episode = nf and not item.get("side_metadata") and _folder_owners(nf["names"]) == {nf["episode"]}
     folder_shared = {p for p in files if nf and not folder_episode
                      and p.parent == nf["dir"] and p.suffix.lower() == ".json"
                      and nf["names"].own and name_words(p.stem, nf["names"].takes) == nf["names"].own}
@@ -2088,15 +2205,15 @@ def episode_notes(item: dict) -> dict:
     instr = min(sources)[2] if sources else None
     disagree, absent = [], []
     named_here, shared = [], []           # (file, task) of the folder .json files named for this episode, or for none
-    weighed = {p.resolve() for p in files if p not in folder_shared}
+    weighed = {_resolved(p) for p in files if p not in folder_shared}
     extra_dirs = item.get("metadata_dirs") or []
     candidates = [p for d in ([nf["dir"]] + extra_dirs if nf else [])
-                  for p in (sorted(d.rglob("*")) if d in extra_dirs else
+                  for p in (_tree(d) if d in extra_dirs else
                             [p for ps in files_by_name(d).values() for p in ps])
-                  if p.is_file() and not hidden(p, d) and p.suffix.lower() in NOTE_OWN_EXT
-                  and p.resolve() not in item.get("metadata_reserved", ())]
+                  if p.suffix.lower() in NOTE_OWN_EXT and p.is_file() and not hidden(p, d)
+                  and _resolved(p) not in item.get("metadata_reserved", ())]
     for p in candidates:
-        if p.resolve() in weighed:
+        if _resolved(p) in weighed:
             continue
         owners, gone = named_for(p, nf["names"])
         if gone:
@@ -2197,6 +2314,20 @@ class FolderNames:
     bare_digits: frozenset
 
 
+def _folder_owners(fn: FolderNames) -> set:
+    """Every episode a name of the folder belongs to. A folder's names are shared by all its episodes, so while convert
+    runs (upload_listings) they are gathered once per folder, not once per episode, which grew with the square of a
+    folder's episodes."""
+    kept = _UPLOAD_LISTINGS.get()
+    key = (id(fn), id(fn.names), len(fn.names))
+    if kept is not None and (got := kept["owners"].get(key)) is not None and got[0] is fn:
+        return got[1]
+    owners = {owner for owners in fn.names.values() for owner in owners if owner is not None}
+    if kept is not None:
+        kept["owners"][key] = (fn, owners)
+    return owners
+
+
 def named_for(p: Path, fn: FolderNames) -> tuple[frozenset, bool]:
     """(the episodes a .json of an episode's folder is named for, whether it names a take that is not in the upload).
 
@@ -2283,10 +2414,10 @@ STATE_NOT_POSITION_WORDS = {"vel", "velocity", "velocities", "speed", "effort", 
 STATE_FRAME_WORDS = {"cartesian", "eef", "ee", "tcp", "pose", "effector", "flange", "tool", "rot", "rotation",
                      "orientation"}
 STATE_PART_POSE_NOTE = ("Kinematic checks unavailable: the recorded state's value names give a position for some values "
-                        "({}) but not a pose our checks read, and our checks read six joints and a gripper per arm or "
-                        "a 6D pose and an opening per gripper.")
+                        "({}) but not a pose our checks read, and our checks read named joints and then a gripper per "
+                        "arm or a 6D pose and an opening per gripper.")
 STATE_UNAXED_NOTE = ("Kinematic checks unavailable: the recorded state's value names give a position or a pose without the "
-                     "axes our checks read ({}), not six joints and a gripper per arm.")
+                     "axes our checks read ({}), not named joints and then a gripper per arm.")
 # x y z, then r and each axis (rx ry rz), is how UR controllers and UMI name a pose whose rotation is a rotation vector
 # (axis times angle in radians), and how other arms (Piper, Dobot) name Euler angles, so the names alone settle neither.
 # The dataset's own documentation settles it (documented_rotation_vectors).
@@ -2346,21 +2477,18 @@ def drop_no_state(ctx: dict) -> None:
     ctx.pop("state_why", None)
 
 
-def state_layout(dims: int, rig: str, names: list[str] | None = None, *, value_roles=None) -> tuple[str, str | None]:
-    """Classify explicitly named physical roles and canonical axis order, without guessing from width.
+def seven_value_layout(dims: int, rig: str, names: list[str] | None = None, *, value_roles=None) -> tuple[str, str | None]:
+    """Classify explicitly named physical roles and canonical axis order, without guessing from width: seven values per
+    arm or gripper, as the prepared state holds them. A recorded state is read by arm_layout.
 
     This identifies layout only. Generic producers also require physical_state_layout's unit proof.
     """
     if rig == "ego_head":
         return "none", None
-    per = "arm (six joints and a gripper)." if rig == "teleop_arms" else "gripper (a 6D pose and an opening)."
-    if dims not in (7, 14):
-        return "none", (f"Kinematic checks unavailable: the recorded state has {dims} values per frame, and our checks "
-                        "expect 7 per " + per)
-    unknown = ("Kinematic checks unavailable: the recorded values do not establish six named joints and a gripper "
-               "or ordered x y z roll pitch yaw and an opening. Original values remain signals.")
-    if not names or len(names) != dims:
-        return "none", unknown
+    per = "arm (named joints and then a gripper)." if rig == "teleop_arms" else "gripper (a 6D pose and an opening)."
+    if dims not in (7, 14) or not names or len(names) != dims:
+        return "none", unread_layout_note(dims, rig, names, value_roles)
+    unknown = unread_layout_note(dims, rig, names, value_roles)
     names = [str(x) for x in names]
     if any(re.search(r"[\u3400-\u9fff]", name) for name in names):
         return "none", ("Kinematic checks unavailable because the recorded Chinese value names are outside the joint "
@@ -2416,16 +2544,282 @@ def state_layout(dims: int, rig: str, names: list[str] | None = None, *, value_r
         return "none", unknown
     if any(grip(x) for x in names):
         return "none", ("Kinematic checks unavailable: the recorded state's value names put a gripper elsewhere than "
-                        "seventh in each group of seven, and our checks read six values and then the gripper.")
+                        "last in each arm's values, and our checks read an arm's joints and then its gripper.")
     if unaxed:
         return "none", STATE_UNAXED_NOTE.format(framed)
     if all(names_joint(x) for x in names):
         return "none", (f"Kinematic checks unavailable: the recorded state's value names give {dims} joints and no gripper, "
-                        "and our checks read six joints and a gripper per arm.")
+                        "and our checks read named joints and then a gripper per arm.")
     placed = next((x for g in groups for x in g[:6] if last[x] in STATE_POSITION_AXES), None)
     if placed:
         return "none", STATE_PART_POSE_NOTE.format(placed)
     return "none", unknown
+
+
+def _name_span(names: list[str]) -> str:
+    """A list of value names as a reader is shown it: all of up to four, else the first and the last."""
+    return ", ".join(names) if len(names) <= 4 else f"{names[0]} to {names[-1]}"
+
+
+def unread_layout_note(dims: int, rig: str, names=None, value_roles=None) -> str:
+    """Why a recorded state of dims values is no layout the checks read, naming what the recording leaves out: value
+    names, a name that says a joint, a gripper or a pose axis, a gripper, or the same joints and then a gripper for
+    each arm. Original values remain signals."""
+    per = ("named joints and then a gripper per arm" if rig == "teleop_arms"
+           else "a 6D pose and an opening per gripper")
+    head = f"Kinematic checks unavailable: the recorded state has {dims} values per frame"
+    tail = f"; our checks read {per}. Original values remain signals."
+    if not names or len(names) != dims:
+        return head + " and names none of them, so nothing says which values are joints and which is the gripper" + tail
+    names = [str(x) for x in names]
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    words = {x: state_words(x) for x in names}
+    axis = lambda x: bool(words[x]) and words[x][-1] in STATE_AXIS_WORDS | {"w", "qx", "qy", "qz", "qw", "rw"}
+    grippers = [x for x, r in zip(names, roles) if names_gripper(x) or r == "gripper"]
+    joints = [x for x, r in zip(names, roles) if (names_joint(x) or r == "joint") and x not in grippers]
+    if not grippers and not joints and not any(axis(x) for x in names):
+        return (head + f", and its value names ({_name_span(names)}) name no joint, gripper or pose axis, so nothing "
+                "says which values are joints and which is the gripper" + tail)
+    # a w component (qw, rw, q_w) makes the rotation values a quaternion, x y z w by their names
+    quaternion = [x for x in names if STATE_QUAT_NAME.search(x) or words[x][-1:] in (["qw"], ["rw"])]
+    if quaternion:
+        quaternion = [x for x in names if STATE_QUAT_NAME.search(x)
+                      or words[x][-1:] in (["qx"], ["qy"], ["qz"], ["qw"], ["rx"], ["ry"], ["rz"], ["rw"])]
+    if quaternion and not joints:
+        return (head + f", and its value names give a quaternion ({', '.join(quaternion)}); our checks read a "
+                "position, a roll, pitch and yaw and an opening per gripper, or named joints and then a gripper per "
+                "arm. Original values remain signals.")
+    if joints and not grippers:
+        return head + f", and its value names give {len(joints)} joints and no gripper" + tail
+    return (head + f", and its value names ({_name_span(names)}) do not give the same named joints and then one "
+            "gripper for each of one or two arms" + tail)
+
+
+# An arm of any number of joints other than six (a Franka's seven, a WidowX's six is the layout the checks read as
+# recorded) joins the checks with its own width: each arm's values are its joints, then its gripper, J + 1 values per
+# arm, which the state contract records as arm_width (declared_contract) and every reader of the prepared state takes
+# from it (state_arm_width). Only names settle it: every value but the last of each arm names a joint by
+# STATE_JOINT_WORDS (or its joint_names role), the last names a gripper, and one or two arms have the same joints.
+MIN_ARM_JOINTS, MAX_ARM_JOINTS = 2, 12
+JOINT_ARM_ARMS = (1, 2)            # the canonical layout the checks fill (checks/capture_qc.py) holds two actors
+
+
+def joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
+    """How many arms (one or two) a state of dims values holds when its value names give, per arm, the same number of
+    named joints (MIN_ARM_JOINTS to MAX_ARM_JOINTS) and then a named gripper, read by the same words as
+    seven_value_layout's joints (no position axis, no velocity, effort or other quantity, no quaternion, no numbered
+    pose field); None for any other layout, or unnamed or repeated names."""
+    if rig != "teleop_arms" or not names or len(names) != dims or len(set(map(str, names))) != dims:
+        return None
+    names = [str(x) for x in names]
+    if any(re.search(r"[㐀-鿿]", name) for name in names):
+        return None
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    grip = [names_gripper(x) or r == "gripper" for x, r in zip(names, roles)]
+    arms = sum(grip)
+    if arms not in JOINT_ARM_ARMS or dims % arms:
+        return None
+    width = dims // arms
+    if not MIN_ARM_JOINTS <= width - 1 <= MAX_ARM_JOINTS:
+        return None
+    for i, (name, role) in enumerate(zip(names, roles)):
+        words = state_words(name)
+        last = words[-1] if words else ""
+        if i % width == width - 1:
+            if not grip[i]:
+                return None
+            continue
+        if grip[i] or not (names_joint(name) or role == "joint") or last in STATE_POSITION_AXES \
+                or STATE_QUAT_NAME.search(name) or "base" in words \
+                or (set(words) & STATE_NOT_POSITION_WORDS and not set(words) & STATE_POSITION_WORDS) \
+                or (set(words) & STATE_FRAME_WORDS and last.isdigit()):
+            return None
+    return arms
+
+
+def arm_groups(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None, int]:
+    """(kind, note, width): a recorded or prepared state's layout by seven_value_layout's reading of seven values per
+    arm or gripper (width JOINT_DIMS), or, when that reads none, arms of named joints and a gripper of another width
+    (joint_arms, kind "joints"). The note is seven_value_layout's when neither reads it."""
+    kind, note = seven_value_layout(dims, rig, names, value_roles=value_roles)
+    if kind != "none":
+        return kind, note, JOINT_DIMS
+    arms = joint_arms(dims, rig, names, value_roles)
+    if arms is not None:
+        return "joints", None, dims // arms
+    return kind, note, JOINT_DIMS
+
+
+def state_arm_width(ctx: dict) -> int:
+    """The values per arm or gripper of an episode's prepared state: the arm_width its state contract records for arms
+    of joints and a gripper of another width than JOINT_DIMS (declared_contract), else JOINT_DIMS. Every reader of the
+    prepared state (label/state.py, label/episode.py, checks/capture_qc.py, checks/stream_pairing.py) steps through the
+    arms by it."""
+    contract = ctx.get("state_contract") if isinstance(ctx, dict) else None
+    width = contract.get("arm_width") if isinstance(contract, dict) else None
+    if ctx.get("state_kind") == "joints" and type(width) is int and MIN_ARM_JOINTS + 1 <= width <= MAX_ARM_JOINTS + 1:
+        return width
+    return JOINT_DIMS
+
+
+# An arm of five joints and a gripper (SO-100, SO-101 and Koch name theirs shoulder_pan, shoulder_lift, elbow_flex,
+# wrist_flex, wrist_roll and gripper) joins the checks in their layout of six joints and a gripper per arm: a sixth joint
+# column, named ABSENT_JOINT and held at 0 wherever the arm has a reading, goes after its fifth joint. A joint held still
+# never moves, so it adds no motion, no still-span range and no finding; the contract names it and records where it went.
+ABSENT_JOINT = "absent_joint"
+FIVE_JOINT_WIDTH = 6               # five joints and a gripper
+
+
+def _absent_joint_names(names: list[str]) -> list[str]:
+    """names, a group of five joints and a gripper per arm, with ABSENT_JOINT inserted after each arm's fifth joint,
+    named with the arm's own prefix (left_) when its names share one, and numbered when two arms would share a name."""
+    groups = [names[i:i + FIVE_JOINT_WIDTH] for i in range(0, len(names), FIVE_JOINT_WIDTH)]
+    out, taken = [], set(names)
+    for g, group in enumerate(groups):
+        prefix = os.path.commonprefix(group)
+        prefix = prefix[:max(prefix.rfind(c) for c in "._/ -") + 1] if prefix else ""
+        name = prefix + ABSENT_JOINT
+        if name in taken:
+            name = f"{prefix}{ABSENT_JOINT}_{g + 1}"
+        taken.add(name)
+        out += group[:5] + [name, group[5]]
+    return out
+
+
+def arm_layout(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None, int | None]:
+    """The one reading of a recorded state's layout from its width and value names, which the convert path
+    (with_absent_joints) and state_layout share, so a quote's note and a prepared episode never disagree: (kind, note,
+    five_joint), where five_joint is how many arms record five joints and a gripper (SO-100, SO-101, Koch), read as
+    joints with a held sixth joint (five_joint_arms), and None for every other layout, read by arm_groups."""
+    arms = five_joint_arms(dims, rig, names, value_roles)
+    if arms is not None:
+        return "joints", None, arms
+    kind, note, _ = arm_groups(dims, rig, names, value_roles=value_roles)
+    return kind, note, None
+
+
+def state_layout(dims: int, rig: str, names=None, *, value_roles=None) -> tuple[str, str | None]:
+    """A recorded state's layout as a reader is told it before preparation (the data site's quote and board notes):
+    arm_layout's kind and note."""
+    return arm_layout(dims, rig, names, value_roles=value_roles)[:2]
+
+
+def five_joint_arms(dims: int, rig: str, names, value_roles=None) -> int | None:
+    """How many arms a teleop state holds when its own value names give five joints and then a gripper per arm (one or
+    two arms), read by seven_value_layout's rule for six joints and a gripper once each arm's held sixth joint is in place;
+    None for any other layout, which keeps its own reading."""
+    if rig != "teleop_arms" or dims not in (FIVE_JOINT_WIDTH, 2 * FIVE_JOINT_WIDTH) or not names \
+            or len(names) != dims or len(set(map(str, names))) != dims:
+        return None
+    names = [str(x) for x in names]
+    roles = value_roles if isinstance(value_roles, list) and len(value_roles) == dims else [None] * dims
+    padded = _absent_joint_names(names)
+    held = [None] * len(padded)
+    for g in range(dims // FIVE_JOINT_WIDTH):
+        held[7 * g:7 * g + 5] = roles[6 * g:6 * g + 5]
+        held[7 * g + 5] = "joint" if any(r == "joint" for r in roles[6 * g:6 * g + 5]) else None
+        held[7 * g + 6] = roles[6 * g + 5]
+    if seven_value_layout(len(padded), rig, padded, value_roles=held)[0] != "joints":
+        return None
+    return dims // FIVE_JOINT_WIDTH
+
+
+def with_absent_joints(readings, names, roles, units, rig):
+    """(readings, names, roles, units, record) with each five-joint arm's held sixth joint in place (five_joint_arms),
+    or None when the state is not five joints and a gripper per arm. The held joint reads 0 where any of its arm's
+    joints has a reading and has no reading where none does, and takes the unit its arm's joints share. The record
+    says which prepared columns were added, for the contract."""
+    dims = readings.shape[1] if readings is not None and getattr(readings, "ndim", 0) == 2 else 0
+    arms = arm_layout(dims, rig, names, value_roles=roles)[2]
+    if arms is None:
+        return None
+    a = np.asarray(readings, dtype=np.float64)
+    units = list(units) if units is not None and len(units) == dims else [None] * dims
+    roles = list(roles) if isinstance(roles, list) and len(roles) == dims else [None] * dims
+    cols, out_units, out_roles, added = [], [], [], []
+    for g in range(arms):
+        arm = a[:, 6 * g:6 * g + 6]
+        joint_units = set(units[6 * g:6 * g + 5])
+        cols += [arm[:, :5], np.where(np.isfinite(arm[:, :5]).any(axis=1), 0.0, np.nan)[:, None], arm[:, 5:6]]
+        out_units += units[6 * g:6 * g + 5] + [next(iter(joint_units)) if len(joint_units) == 1 else None,
+                                               units[6 * g + 5]]
+        out_roles += roles[6 * g:6 * g + 5] + ["joint" if "joint" in roles[6 * g:6 * g + 5] else None,
+                                               roles[6 * g + 5]]
+        added.append(7 * g + 5)
+    padded = np.concatenate(cols, axis=1).astype(np.result_type(readings, np.float32))
+    record = {"columns": added, "held_at": 0.0, "source_width": dims,
+              "why": "each arm records five joints and a gripper; its sixth joint is held still at 0"}
+    return padded, _absent_joint_names([str(x) for x in names]), out_roles, out_units, record
+
+
+# The held joint exists only so the checks can read seven values per arm. Everything a reader sees (the data
+# dictionary, the fields and context the labelling model inspects, and so the labels and downloads built from them)
+# describes the arm as recorded, five joints and a gripper: these views leave the held columns out.
+def absent_columns(contract, kind: str = "state") -> list[int]:
+    """The prepared columns with_absent_joints inserted into the state (kind "state") or into its action (kind
+    "action", the same columns when the action was padded with it), read from the state contract; [] for none."""
+    held = contract.get("absent_joints") if isinstance(contract, dict) else None
+    columns = held.get("columns") if isinstance(held, dict) else None
+    if not isinstance(columns, list) or not all(type(c) is int and c >= 0 for c in columns):
+        return []
+    if kind == "state":
+        return sorted(set(columns))
+    names, action = contract.get("names"), contract.get("action")
+    own = action.get("names") if isinstance(action, dict) else None
+    if not isinstance(names, list) or not isinstance(own, list):
+        return []
+    return sorted({c for c in columns if c < len(own) and c < len(names) and own[c] == names[c]})
+
+
+def _recorded_columns(part: dict, held: list[int]) -> None:
+    """Drop the held columns from one contract part's per-column lists and renumber its unit conversion, in place."""
+    width = len(part.get("names") or [])
+    kept = [c for c in range(width) if c not in held]
+    for key in ("names", "units", "value_roles"):
+        if isinstance(part.get(key), list) and len(part[key]) == width:
+            part[key] = [part[key][c] for c in kept]
+    conversion = part.get("unit_conversion")
+    if isinstance(conversion, dict) and isinstance(conversion.get("columns"), list):
+        conversion["columns"] = [kept.index(c) for c in conversion["columns"] if c in kept]
+
+
+def recorded_contract(contract):
+    """The state contract as the recording has it: no absent_joints record, and no held column in the per-column lists
+    or unit conversion of the state or its action. A contract with no held column is returned unchanged."""
+    held = absent_columns(contract)
+    if not held:
+        return contract
+    out = json.loads(json.dumps(contract))
+    out.pop("absent_joints", None)
+    _recorded_columns(out, held)
+    action_held = absent_columns(contract, "action")
+    if isinstance(out.get("action"), dict) and action_held:
+        _recorded_columns(out["action"], action_held)
+    return out
+
+
+def recorded_context(ctx: dict) -> dict:
+    """A copy of ctx as a reader sees the recording: its state contract by recorded_contract, and the held joints'
+    names gone from its state identities and value names. ctx itself when no column was held."""
+    contract = ctx.get("state_contract")
+    held = absent_columns(contract)
+    if not held:
+        return ctx
+    names = contract.get("names") or []
+    absent = {names[c] for c in held if c < len(names)}
+    def without(value):
+        return [n for n in value if n not in absent] if isinstance(value, list) else value
+    def identity(item):
+        return {**item, "names": without(item["names"])} if isinstance(item, dict) and "names" in item else item
+    out = {**ctx, "state_contract": recorded_contract(contract)}
+    for key in ("state_names", "action_names"):
+        if key in out:
+            out[key] = without(out[key])
+    if "state_identity" in out:
+        out["state_identity"] = identity(out["state_identity"])
+    if isinstance(out.get("state_identities"), list):
+        out["state_identities"] = [identity(item) for item in out["state_identities"]]
+    return out
 
 
 def state_units(metadata: dict, names: list[str] | None, dims: int) -> list[str | None]:
@@ -2464,19 +2858,43 @@ def physical_state_layout(dims: int, rig: str, names=None, *, metadata=None, val
     rotation vectors converted to roll, pitch and yaw (rotation_vectors), whose names still say rx, ry and rz
     (rotation_names)."""
     names = rotation_names(names, conversion)
-    kind, note = state_layout(dims, rig, names, value_roles=value_roles)
+    kind, note, width = arm_groups(dims, rig, names, value_roles=value_roles)
     if kind == "none":
         return kind, note
     units = state_units(metadata or {}, unit_names(names, conversion), dims)
-    expected = ["rad"] * 6 if kind == "joints" else ["m"] * 3 + ["rad"] * 3
-    if any(units[offset + i] != unit for offset in range(0, dims, 7) for i, unit in enumerate(expected)):
-        return "none", ("Kinematic checks unavailable: physical state units are undeclared, conflicting, or outside "
-                        "the supported metre and radian contract. Original readings remain signals without rescaling.")
+    # joints in LeRobot's motor range (motor_range_state) are read in that range, never as angles
+    joint_unit = MOTOR_RANGE_UNIT if (conversion or {}).get("from") == MOTOR_RANGE_UNIT else "rad"
+    expected = [joint_unit] * (width - 1) if kind == "joints" else ["m"] * 3 + ["rad"] * 3
+    found = [units[offset + i] for offset in range(0, dims, width) for i in range(len(expected))]
+    if any(unit != want for unit, want in zip(found, expected * (dims // width))):
+        return "none", units_note(kind, width, found, names)
     return kind, None
 
 
+def units_note(kind: str, width: int, found: list, names) -> str:
+    """Why a state whose names give a layout the checks read is still left out for its units: which values have no
+    declared unit, conflicting ones, or another unit than the radians (and metres) the checks read."""
+    what = (f"{width - 1} joints and then a gripper per arm" if kind == "joints"
+            else "a position, a roll, pitch and yaw and an opening per gripper")
+    values = "joint positions" if kind == "joints" else "pose values"
+    wanted = "radians" if kind == "joints" else "metres and radians"
+    other = sorted({str(u) for u in found if u is not None and u not in ("rad", "m")})
+    if all(u is None for u in found):
+        why = (f"no unit is declared for the {values} and their readings show neither radians nor degrees"
+               if kind == "joints" else f"no unit is declared for the {values}")
+    elif "conflicting units" in other:
+        why = f"the declared units of the {values} conflict"
+    elif any(u is None for u in found):
+        why = f"a unit is declared for only some of the {values}"
+    else:
+        why = f"the {values} are declared in {', '.join(other) or 'other units'}, not {wanted}"
+    return (f"Kinematic checks unavailable: the recorded state's value names give {what}, but {why}; our checks read "
+            f"{wanted}, so a unit declared in the dataset's metadata (units) lets them run. Original readings remain "
+            "signals without rescaling.")
+
+
 DEGREE_UNITS = {"deg", "degree", "degrees"}
-DEGREE_EVIDENCE_JOINTS = 3     # of an arm's six joints that must read past one turn in radians
+DEGREE_EVIDENCE_JOINTS = 3     # of an arm's joints that must read past one turn in radians
 STATE_UNIT_CONTRADICTED = "state_unit_contradicted"     # reader issue: readings only degrees explain, declared radians
 
 
@@ -2504,7 +2922,7 @@ def rotation_vector_columns(dims: int, rig: str, names, roles=None) -> list[int]
     STATE_ROTATION_UNDECLARED_NOTE for it), else None."""
     if not names or len(names) != dims or dims not in (7, 14):
         return None
-    if state_layout(dims, rig, names, value_roles=roles)[1] != STATE_ROTATION_UNDECLARED_NOTE.format(names[3]):
+    if seven_value_layout(dims, rig, names, value_roles=roles)[1] != STATE_ROTATION_UNDECLARED_NOTE.format(names[3]):
         return None
     return [offset + i for offset in range(0, dims, 7) for i in range(3, 6)]
 
@@ -2572,31 +2990,73 @@ def unit_names(names, conversion):
 
 
 def _joint_columns(readings, names, roles, rig) -> list[int] | None:
-    """The six joint columns of each arm of a joint state (state_layout "joints"), else None."""
+    """The joint columns of each arm of a joint state (arm_groups "joints"), every value of an arm but its gripper,
+    else None."""
     if readings is None or getattr(readings, "ndim", 0) != 2:
         return None
     dims = readings.shape[1]
-    if not names or len(names) != dims or state_layout(dims, rig, names, value_roles=roles)[0] != "joints":
+    if not names or len(names) != dims:
         return None
-    return [offset + i for offset in range(0, dims, 7) for i in range(6)]
+    kind, _, width = arm_groups(dims, rig, names, value_roles=roles)
+    if kind != "joints":
+        return None
+    return [offset + i for offset in range(0, dims, width) for i in range(width - 1)]
 
 
-def degree_evidence(readings, columns) -> list[int] | None:
-    """How many of each arm's six joints read beyond one turn, when the readings prove degrees, else None. Radians are
-    never more than one turn for most of an arm's joints, so at least DEGREE_EVIDENCE_JOINTS of each arm's six joints
-    reading beyond 2 pi, with every joint within two turns of degrees (720), tells degrees from radians."""
+def _arm_joints(columns: list[int]) -> list[list[int]]:
+    """The joint columns of _joint_columns, arm by arm: a run of consecutive columns is one arm's joints."""
+    arms = []
+    for c in columns:
+        if arms and c == arms[-1][-1] + 1:
+            arms[-1].append(c)
+        else:
+            arms.append([c])
+    return arms
+
+
+def _joint_peaks(readings, columns) -> list[np.ndarray] | None:
+    """Each arm's largest reading of each joint (_arm_joints), or None when some joint has no finite reading."""
     values = np.abs(np.asarray(readings, dtype=float)[:, columns])
     values[~np.isfinite(values)] = np.nan
     if not len(values) or np.isnan(values).all(axis=0).any():
         return None
-    peak = np.nanmax(values, axis=0)
+    peak = dict(zip(columns, np.nanmax(values, axis=0)))
+    return [np.array([peak[c] for c in arm]) for arm in _arm_joints(columns)]
+
+
+def degree_evidence(readings, columns) -> list[int] | None:
+    """How many of each arm's joints read beyond one turn, when the readings prove degrees, else None. Radians are
+    never more than one turn for most of an arm's joints, so at least DEGREE_EVIDENCE_JOINTS of each arm's joints (all
+    of an arm of fewer) reading beyond 2 pi, with every joint within two turns of degrees (720), tells degrees from
+    radians."""
+    peaks = _joint_peaks(readings, columns)
+    if peaks is None:
+        return None
     beyond = []
-    for offset in range(0, len(columns), 6):
-        arm = peak[offset:offset + 6]
-        if int(np.sum(arm > 2 * np.pi)) < DEGREE_EVIDENCE_JOINTS or bool(np.any(arm > 720)):
+    for arm in peaks:
+        if int(np.sum(arm > 2 * np.pi)) < min(DEGREE_EVIDENCE_JOINTS, len(arm)) or bool(np.any(arm > 720)):
             return None
         beyond.append(int(np.sum(arm > 2 * np.pi)))
     return beyond
+
+
+# Joint positions with no declared unit are read as radians when the readings leave no other unit: no joint of any arm
+# beyond one turn (2 pi), which degrees, a 0 to 100 or -100 to 100 range and encoder counts pass on an arm that moves
+# through a task, and some joint of each arm beyond RADIAN_EVIDENCE_MIN, which a value normalised to -1 to 1 or 0 to 1
+# (or a count of turns) never reaches. Degrees stay possible only for an arm whose every joint stays within 6 degrees
+# of zero for the whole episode. Measured 2026-12-09 on one data file of DROID (1,074 Franka episodes, largest joint
+# 2.04 to 4.25 per episode) and all 50 episodes of ALOHA static cups open (1.17 to 1.49 per arm): every arm passes.
+RADIAN_EVIDENCE_MIN = 1.05
+
+
+def radian_evidence(readings, columns) -> float | None:
+    """The largest joint reading (radians) when the readings prove radians by the rule above, else None."""
+    peaks = _joint_peaks(readings, columns)
+    if peaks is None:
+        return None
+    if any(bool(np.any(arm > 2 * np.pi)) or not bool(np.any(arm > RADIAN_EVIDENCE_MIN)) for arm in peaks):
+        return None
+    return round(float(max(float(arm.max()) for arm in peaks)), 4)
 
 
 RADIAN_UNITS = {"rad", "radian", "radians"}
@@ -2665,13 +3125,26 @@ def joint_degrees(readings, names, roles, units, rig) -> dict | None:
     return {"from": "deg", "to": "rad", "columns": columns, "basis": "readings", "joints_beyond_one_turn": beyond}
 
 
+def joint_radians(readings, names, roles, units, rig) -> dict | None:
+    """The record of a joint state whose joint columns declare no unit and whose readings prove radians
+    (radian_evidence): no conversion, the unit read from the readings, for the contract. None otherwise."""
+    columns = _joint_columns(readings, names, roles, rig)
+    if columns is None or any(units[c] is not None for c in columns):
+        return None
+    largest = radian_evidence(readings, columns)
+    if largest is None:
+        return None
+    return {"from": "undeclared", "to": "rad", "columns": columns, "basis": "readings", "largest_reading": largest}
+
+
 def qualified_state(readings, names, roles, units, rig, source: str, issues: list | None = None):
     """The one rule every reader (LeRobot, HDF5, MCAP) qualifies a recorded state or command array by, before it may
     join kinematic checks: (kind, note, readings, units, conversion). units are the array's declared units
     (state_units, which reads the metadata and the names). Joints in degrees, declared or proven by the readings
     (joint_degrees), are converted to radians, and a pose's rotation vectors its documentation declares
-    (rotation_vectors) to roll, pitch and yaw, and the conversion is returned for the contract; the layout and units
-    are then checked (physical_state_layout). Joints declared in radians whose readings meet the degree evidence
+    (rotation_vectors) to roll, pitch and yaw, joints declared in no unit whose readings prove radians (joint_radians)
+    take radians unchanged, and the conversion or that record is returned for the contract; the layout and units are
+    then checked (physical_state_layout). Joints declared in radians whose readings meet the degree evidence
     (degree_evidence) keep their declared unit, but the readings contradict it, so the array is left out of
     kinematic checks (kind "none") and a reader issue saying so goes into issues, named by source. A kind of "none"
     returns the readings and units as recorded."""
@@ -2682,6 +3155,11 @@ def qualified_state(readings, names, roles, units, rig, source: str, issues: lis
         degrees = rotation_vectors(readings, names, roles, units, rig)
         if degrees is not None:
             converted, converted_units = in_euler(readings, units, degrees)
+    if degrees is None:
+        degrees = joint_radians(readings, names, roles, units, rig)
+        if degrees is not None:
+            read = set(degrees["columns"])
+            converted_units = ["rad" if i in read else unit for i, unit in enumerate(units)]
     kind, note = physical_state_layout(dims, rig, names, value_roles=roles, metadata={"units": converted_units},
                                        conversion=degrees)
     if kind == "none":
@@ -2692,7 +3170,7 @@ def qualified_state(readings, names, roles, units, rig, source: str, issues: lis
         if beyond is not None:
             whose = "each arm" if len(beyond) > 1 else "the arm"
             what = (f"{source} declares its joints in radians, but {' and '.join(str(b) for b in beyond)} of {whose}'s "
-                    "six joints read beyond one turn (2 pi) and none beyond 720, which only degrees explain; the "
+                    "joints read beyond one turn (2 pi) and none beyond 720, which only degrees explain; the "
                     "declared unit is kept and the state is left out of kinematic checks.")
             if issues is not None:
                 issues.append({"kind": STATE_UNIT_CONTRADICTED, "signal": source, "what": what})
@@ -2705,17 +3183,24 @@ def joined_conversion(conversions: list, widths: list[int]) -> dict | None:
     """One record of the columns converted from degrees across arrays joined side by side (each widths wide, in
     order), from each array's own (qualified_state), or None when none was converted."""
     columns, bases, beyond, offset = [], [], [], 0
+    read, largest = [], []          # joints in no declared unit whose readings prove radians (joint_radians)
     for conversion, width in zip(conversions, widths):
         if conversion and conversion.get("from") == "deg":
             columns += [offset + c for c in conversion["columns"]]
             bases.append(conversion["basis"])
             beyond += conversion.get("joints_beyond_one_turn") or []
+        elif conversion and conversion.get("from") == "undeclared":
+            read += [offset + c for c in conversion["columns"]]
+            largest.append(conversion["largest_reading"])
         offset += width
     if not columns:
-        return None
+        return {"from": "undeclared", "to": "rad", "columns": read, "basis": "readings",
+                "largest_reading": max(largest)} if read else None
     out = {"from": "deg", "to": "rad", "columns": columns, "basis": " and ".join(sorted(set(bases)))}
     if beyond:
         out["joints_beyond_one_turn"] = beyond
+    if read:
+        out["radians_by_readings"] = read
     return out
 
 
@@ -2763,6 +3248,9 @@ def qualified_lerobot_action(action, features, columns, rig, kind):
         names.extend(named)
         roles.extend(["gripper" if dims == 1 and column.endswith("_gripper") else None] * dims)
     units = state_units(lerobot_state_units(features, columns, "action"), names, action.shape[1])
+    absent = with_absent_joints(action, names, roles, units, rig)
+    if absent is not None:
+        action, names, roles, units, _ = absent
     action_kind, _, action, units, degrees = qualified_state(action, names, roles, units, rig, "action")
     return (action, units, degrees) if action_kind == kind else (None, None, None)
 
@@ -2780,6 +3268,11 @@ def lerobot_preparation_contract(kind, names, roles, features, columns, action, 
             dims = int(np.prod(feature.get("shape") or []))
             action_names.extend(value_names(feature.get("names"), dims))
             action_roles.extend(["gripper" if dims == 1 and column.endswith("_gripper") else None] * dims)
+        if action.shape[1] != len(action_names) and five_joint_arms(len(action_names), "teleop_arms", action_names,
+                                                                    action_roles):
+            action_roles = with_absent_joints(np.zeros((1, len(action_names))), action_names, action_roles, None,
+                                              "teleop_arms")[2]
+            action_names = _absent_joint_names(action_names)
         command = declared_contract("prepare.formats:lerobot", kind, action_names,
                                     action_units if action_units is not None else
                                     state_units(lerobot_state_units(features, action_columns, "action"),
@@ -2797,10 +3290,160 @@ def lerobot_preparation_contract(kind, names, roles, features, columns, action, 
 
 
 
+# LeRobot's motor bus (the "<motor>.pos" names) records an arm's joints in degrees, or as -100 to 100 across the range
+# the arm was calibrated over, clamped at both ends: SO-100 and SO-101 arms used that range by default until
+# huggingface/lerobot#2968 (2026-02-13). The range has no fixed angle without the arm's calibration file, which a
+# dataset does not carry, and its readings pass degree_evidence, so joint_degrees alone reads it as degrees (#298).
+# Measured 2026-12-09 on the per-episode statistics of a sample of 880 SO-100/SO-101 datasets on the Hub with
+# "<motor>.pos" names: all 175 well formed ones in the v2.x format keep their state within 101.2 (165 within 100,
+# which this reading requires), and of 704 in v3.0, 221 of 226 made before
+# 2026-02-13 stay within 100 against 133 of 478 made after it, so a reading exactly at 100 (the clamp) or the v2.x
+# format decides the range, and readings within 100 that neither decides fit both. Only the state rules the range out:
+# a policy's commands are not clamped, and 98 of those 880 datasets hold commands past 100 beside a state within it.
+LEROBOT_MOTOR_RANGE = 100.0
+LEROBOT_MOTOR_CLAMP_TOLERANCE = 1e-4      # far below the 0.088 degree step of a 4096-count encoder
+
+
+def lerobot_recorded_extremes(root: dict, feature: str) -> list[np.ndarray]:
+    """Every per-episode min and max of a LeRobot vector feature that the dataset's own episode metadata records
+    (stats/<feature>/min in a v3.0 meta/episodes row, the nested stats object of a v2.1 episodes_stats.jsonl row)."""
+    from prepare.annotations import EpisodeMetadata
+    out = []
+    metadata = root.get("episode_metadata") or {}
+    if isinstance(metadata, EpisodeMetadata):
+        every = metadata.fields(("stats", f"stats/{feature}/min", f"stats/{feature}/max"))
+    else:
+        every = (claim.get("fields") if isinstance(claim, dict) else None
+                 for files in metadata.values() for rows in files.values() for claim in rows)
+    for fields in every:
+        if not isinstance(fields, dict):
+            continue
+        nested = ((fields.get("stats") or {}).get(feature) or {}) if isinstance(fields.get("stats"), dict) else {}
+        for stat in ("min", "max"):
+            value = fields.get(f"stats/{feature}/{stat}", nested.get(stat) if isinstance(nested, dict) else None)
+            try:
+                array = np.asarray(value, dtype=float).reshape(-1)
+            except (TypeError, ValueError):
+                continue
+            if array.size:
+                out.append(array)
+    return out
+
+
+def lerobot_motor_range(state, names, roles, units, rig, *, action=None, action_names=None, extremes=(),
+                        action_extremes=(), version: str = "") -> dict | None:
+    """Whether joints that joint_degrees reads as degrees from their readings alone are LeRobot's -100 to 100 motor
+    range instead (the comment above). Every state reading of the joints, in this episode and in every recorded
+    episode extreme of the same width (lerobot_recorded_extremes), must stay within 100. Then a joint exactly at 100
+    (the clamp) in the state or in a command with the same names decides the range ("clamped"), or else motor names in
+    the v2.x format do ("format"), and motor names with neither fit both readings ("undecided"). A command alone may
+    pass 100, as a policy's output does. None when the joints are not read as degrees from readings, or the state rules
+    the range out."""
+    degrees = joint_degrees(state, names, roles, units, rig)
+    if degrees is None or degrees["basis"] != "readings":
+        return None
+    # every recorded episode's extremes are read only here: a callable defers that read for the joints it decides
+    extremes = extremes() if callable(extremes) else extremes
+    action_extremes = action_extremes() if callable(action_extremes) else action_extremes
+
+    def peaks(readings, recorded):
+        values = [np.asarray(readings, dtype=float)[:, columns]] if readings is not None else []
+        values += [e[columns][None] for e in recorded if len(e) == len(names)]
+        values = np.abs(np.concatenate(values)) if values else np.zeros((0, len(columns)))
+        values[~np.isfinite(values)] = 0
+        return values.max(axis=0) if len(values) else np.zeros(len(columns))
+
+    columns = degrees["columns"]
+    state_peak = peaks(state, extremes)
+    if bool(np.any(state_peak > LEROBOT_MOTOR_RANGE + LEROBOT_MOTOR_CLAMP_TOLERANCE)):
+        return None
+    same = action is not None and getattr(action, "ndim", 0) == 2 and action_names == names
+    command = [np.abs(np.asarray(action, dtype=float)[:, columns])] if same else []
+    command += [np.abs(e[columns])[None] for e in action_extremes if len(e) == len(names)] if action_names == names else []
+    clamped = [c for i, c in enumerate(columns)
+               if abs(state_peak[i] - LEROBOT_MOTOR_RANGE) <= LEROBOT_MOTOR_CLAMP_TOLERANCE
+               or any(bool(np.any(np.abs(v[:, i] - LEROBOT_MOTOR_RANGE) <= LEROBOT_MOTOR_CLAMP_TOLERANCE))
+                      for v in command)]
+    motor_names = all(re.fullmatch(r".+\.pos", str(names[c])) for c in columns)
+    basis = ("clamped" if clamped else "format" if motor_names and version.startswith("v2")
+             else "undecided" if motor_names else None)
+    if basis is None:
+        return None
+    return {"range": [-LEROBOT_MOTOR_RANGE, LEROBOT_MOTOR_RANGE], "columns": columns, "basis": basis,
+            "clamped_joints": [names[c] for c in clamped], "version": version}
+
+
+# Readings in that range join the checks as recorded, in the unit MOTOR_RANGE_UNIT, and every check of a joint reads them
+# as a share of the range (state_joint_span): still spans, sudden jumps, a camera frozen while the arm moves, the
+# follower's lag behind its commands, and the gripper never moving. No check here needs a joint's real angle: the
+# gripper's position would need the angles and the arm's kinematics, and it is computed for no joint state. The motion
+# the labeller is shown is in percent of each joint's range, never degrees.
+MOTOR_RANGE_UNIT = "lerobot_motor_range"
+JOINT_RANGE_ISSUE = "joint_range_not_angles"      # reader issue: joints read as a share of LeRobot's range
+
+
+def state_joint_span(ctx: dict) -> float | None:
+    """The full span (200) of an episode's joint readings when they are LeRobot's -100 to 100 motor range (its state
+    contract converted nothing and records the range, motor_range_state), else None for radians."""
+    contract = ctx.get("state_contract") if isinstance(ctx, dict) else None
+    record = contract.get("unit_conversion") if isinstance(contract, dict) else None
+    if ctx.get("state_kind") == "joints" and isinstance(record, dict) and record.get("from") == MOTOR_RANGE_UNIT:
+        return 2 * LEROBOT_MOTOR_RANGE
+    return None
+
+
+def motor_range_state(readings, names, roles, units, rig, found: dict):
+    """(readings, names, roles, units, record, held) of a state or command lerobot_motor_range found in the range:
+    each five-joint arm's held sixth joint in place (with_absent_joints, held its record or None), the joint columns'
+    unit MOTOR_RANGE_UNIT, and the record of that for the contract (no value converted). None when the joints are not
+    a layout the checks read."""
+    held = None
+    absent = with_absent_joints(readings, names, roles, units, rig)
+    if absent is not None:
+        readings, names, roles, units, held = absent
+    columns = _joint_columns(readings, names, roles, rig)
+    if columns is None:
+        return None
+    units = [MOTOR_RANGE_UNIT if i in set(columns) else unit for i, unit in enumerate(units)]
+    record = {"from": MOTOR_RANGE_UNIT, "to": MOTOR_RANGE_UNIT, "columns": columns,
+              "range": [-LEROBOT_MOTOR_RANGE, LEROBOT_MOTOR_RANGE], "basis": found["basis"]}
+    if found.get("clamped_joints"):
+        record["clamped_joints"] = list(found["clamped_joints"])
+    if found.get("version"):
+        record["version"] = found["version"]
+    return readings, list(names), roles, units, record, held
+
+
+def motor_range_note(found: dict) -> str:
+    """The reader's note on joints lerobot_motor_range found in LeRobot's -100 to 100 motor range, or undecided between
+    it and degrees: why, and which checks read them how."""
+    arms = _arm_joints(found["columns"])
+    what = f"{len(arms[0])} joints" if len({len(a) for a in arms}) == 1 else "the joints"
+    run = (" Every joint check reads them as a share of that range: still spans, sudden jumps, a camera frozen while "
+           "the arm moves, the arm's lag behind its commands and a gripper that never moves. The gripper's position, "
+           "which needs real angles and the arm's kinematics, is not computed, and the recorded motion is given in "
+           "percent of each joint's range, not degrees.")
+    if found["basis"] == "undecided":
+        return (f"The recorded positions of the {what} declare no unit and stay within -100 to 100, which fits both "
+                "degrees and LeRobot's -100 to 100 motor range, so they are read as that range and never as "
+                "angles." + run)
+    if found["basis"] == "clamped":
+        joints = found["clamped_joints"]
+        why = (f"{', '.join(joints)} read{'s' if len(joints) == 1 else ''} exactly -100 or 100, where LeRobot clamps "
+               "that range, and no reading goes past it")
+    else:
+        why = (f"LeRobot writes its {found['version']} format with motor-named joints in that range by default, and "
+               "no reading goes past 100")
+    return (f"The recorded positions of the {what} are LeRobot's -100 to 100 motor range, not degrees: {why}. Angles "
+            "need the arm's calibration, which the dataset does not include." + run)
+
+
 def lerobot_physical_state(state, action, rig, names, roles, features, columns, action_columns, native_adapter=None,
-                           issues: list | None = None):
+                           issues: list | None = None, *, root: dict | None = None):
     """Use the selected producer's native contract or qualify the original generic column metadata (qualified_state);
-    the reader issues that finds go into issues."""
+    the reader issues that finds go into issues. Joints in LeRobot's -100 to 100 motor range, or undecided between
+    it and degrees (lerobot_motor_range, read against root's recorded episode extremes), stay out of kinematic
+    checks."""
     if native_adapter is not None:
         # HABIT's writer knows its two seven-value Cartesian arm blocks and matching native commands.
         # This argument comes from the selected adapter, never source dataset/robot strings.
@@ -2813,11 +3456,61 @@ def lerobot_physical_state(state, action, rig, names, roles, features, columns, 
         return "ee_pose", None, state, action, native_contract("habit", "ee_pose", features.get('action'))
     dims = state.shape[1] if state is not None else 0
     units = state_units(lerobot_state_units(features, columns), names, dims)
+    recorded = state, names, roles, units
+    if state is not None and names is not None:
+        action_names = None
+        if action is not None and not action_columns:
+            action_names = value_names((features.get("action") or {}).get("names"), action.shape[1])
+        root = root or {}
+        motor = lerobot_motor_range(
+            state, names, roles, units, rig, action=action, action_names=action_names,
+            extremes=[] if columns else (lambda: lerobot_recorded_extremes(root, "observation.state")),
+            action_extremes=[] if action_columns else (lambda: lerobot_recorded_extremes(root, "action")),
+            version=str(root.get("version") or ""))
+        prepared = motor_range_state(state, names, roles, units, rig, motor) if motor is not None else None
+        if prepared is not None:
+            return motor_range_physical_state(prepared, motor, action, action_names == names and action_names,
+                                              rig, roles, features, columns, action_columns, issues)
+    absent = with_absent_joints(state, names, roles, units, rig)
+    if absent is not None:
+        state, names, roles, units, held = absent
     kind, note, state, units, degrees = qualified_state(state, names, roles, units, rig, "observation.state", issues)
+    if kind == "none" and absent is not None:
+        # a state the checks do not read stays as it was recorded, with no held joint
+        state, names, roles, units = recorded
+        absent = None
     action, action_units, action_degrees = qualified_lerobot_action(action, features, action_columns, rig, kind)
     proof = lerobot_preparation_contract(kind, names, roles, features, columns, action, action_columns, units,
                                          action_units, degrees, action_degrees) if kind != "none" else None
+    if proof is not None and absent is not None:
+        proof["absent_joints"] = held
     return kind, note, state, action, proof
+
+
+def motor_range_physical_state(prepared, found, action, action_names, rig, roles, features, columns, action_columns,
+                               issues):
+    """lerobot_physical_state's result for joints in LeRobot's -100 to 100 motor range (motor_range_state): kind
+    "joints" with the readings as recorded, the command when its own values have the state's names and read in the
+    same range (a policy's command may pass 100), and the contract recording the range; the note goes into issues."""
+    state, names, state_roles, units, record, held = prepared
+    command = None
+    if action is not None and action_names:
+        # a command read with the state: its values have the state's own names (lerobot_physical_state passes them
+        # only then)
+        command = motor_range_state(action, action_names, list(roles) if roles else [None] * len(action_names),
+                                    state_units(lerobot_state_units(features, action_columns, "action"), action_names,
+                                                action.shape[1]), rig, found)
+        if command is not None and command[1] != names:
+            command = None
+    action, action_units, action_record = (command[0], command[3], command[4]) if command else (None, None, None)
+    proof = lerobot_preparation_contract("joints", names, state_roles, features, columns, action, action_columns,
+                                         units, action_units, record, action_record)
+    if held is not None:
+        proof["absent_joints"] = held
+    if issues is not None:
+        issues.append({"kind": JOINT_RANGE_ISSUE, "signal": "observation.state", "what": motor_range_note(found)})
+    return "joints", None, state, action, proof
+
 
 def state_value_names(feats: dict, state) -> list[str] | None:
     """The names a LeRobot dataset gives observation.state's values in meta/info.json, one per value, for
@@ -4431,10 +5124,11 @@ def video_views_episode(ep: Path, files: dict, rig: str, dataset: str, extra: di
     if held:
         ctx["placeholder_frames"] = held
     if state is not None:
-        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or state_layout(
+        ctx["state_kind"] = (ctx.get("state_contract") or {}).get("kind") or arm_groups(
             state.shape[1], rig, state_names, value_roles=ctx.get("state_value_roles"))[0]
-        if state.shape[1] in (JOINT_DIMS, 2 * JOINT_DIMS) and "state_identities" not in ctx:
-            record_state_identity(ctx, (ctx.get("source") or {}).get("state"), state_names, state.shape[1])
+        width = state_arm_width(ctx)
+        if state.shape[1] in (width, 2 * width) and "state_identities" not in ctx:
+            record_state_identity(ctx, (ctx.get("source") or {}).get("state"), state_names, state.shape[1], width)
     write_depth(ep, ctx, dep, dtimes)
     if depth_placement:
         ctx.update(depth_presentation_times="depth_presentation_times.npz", depth_camera_clock=depth_notes)
@@ -5590,7 +6284,7 @@ def lerobot_metadata_paths(root: Path) -> set[Path]:
 
 def metadata_failure(reads: dict, p: Path, reason: str) -> None:
     """A failed metadata read stays named even when other rows or files can still be used."""
-    key = p.relative_to(reads["dir"]).as_posix()
+    key = rel_posix(p, reads["dir"])
     text = f"{key} could not be fully read: {reason}."
     if text not in reads["missing"]:
         reads["missing"].append(text)
@@ -5676,7 +6370,7 @@ def episode_row_fields(root: dict, p: Path, row: dict, eidx: int) -> dict:
     if bad:
         claims = json.loads(json.dumps({"episode_index": eidx, **bad},
                             default=lambda v: v.tolist() if hasattr(v, "tolist") else str(v)))
-        out["metadata_notes"] = {p.relative_to(root["dir"]).as_posix(): claims}
+        out["metadata_notes"] = {rel_posix(p, root["dir"]): claims}
     return out
 
 
@@ -5707,21 +6401,26 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
         reads["unassigned_metadata"] = unassigned
         for claim in unassigned:
             metadata_failure(reads, Path(claim["source"]), claim["why"])
-    for owner, files in owned.items():
+    from prepare.annotations import owner_fields, owner_sources
+    for owner in owned:
         values, malformed = [], False
-        for path, rows in files.items():
+        files = owner_sources(owned, owner)
+        # only an annotation table's instruction columns are read: building every owner's whole claims took 170s
+        # for lerobot/droid_1.0.1's first meta/episodes table, none of whose 331 columns this reads
+        notes = [path for path in files if "annotat" in Path(path).name]
+        texts = owner_fields(owned, owner, ANNOT_TEXT_COLS) if notes else {}
+        for path in files:
             if reads is not None:
                 reads["metadata_read"].add(Path(path).resolve())
-            if "annotat" not in Path(path).name:
-                continue
-            for row in rows:
+        for path in notes:
+            for fields in texts[path]:
                 for col in ANNOT_TEXT_COLS:
-                    if col not in row["fields"]:
+                    if col not in fields:
                         continue
-                    value = scalar(row["fields"][col])
+                    value = scalar(fields[col])
                     if isinstance(value, str) and value.strip():
                         values.append(value.strip())
-                        sources.add(Path(path).relative_to(meta.parent).as_posix())
+                        sources.add(rel_posix(path, meta.parent))
                     else:
                         malformed = True
         if len(set(values)) == 1 and not malformed:
@@ -5736,6 +6435,14 @@ def annotated_instructions(meta: Path, reads: dict | None = None) -> tuple[dict,
     if reads is not None:
         reads["instruction_conflicts"] = conflicts
     return out, ", ".join(sorted(sources)) or None
+
+
+def lerobot_depth_flag(feature: dict) -> bool:
+    """Whether a LeRobot video feature's info marks it a depth map. LeRobot's depth format writes the flag as
+    is_depth_map (CarolinePascal/depth_dataset_video_20260628_201813), and earlier exports as video.is_depth_map, so a
+    depth video whose name does not say depth was read as a colour camera. Older conversions keep it under video_info."""
+    info = {**(feature.get("video_info") or {}), **(feature.get("info") or {})}
+    return bool(info.get("video.is_depth_map") or info.get("is_depth_map"))
 
 
 def read_root(rdir: Path, rel: str) -> dict:
@@ -5784,8 +6491,9 @@ def read_root(rdir: Path, rel: str) -> dict:
                     and sensor_representation(f) in ('depth', 'disparity')]
     image_signals = [k for k, f in feats.items() if f.get("dtype") == "image" and k not in image_depths
                      and (sensor_representation(f) == 'signal' or 0 < side(f) < CAMERA_MIN_PX)]
-    is_depth = lambda k, f: bool((f.get("info") or {}).get("video.is_depth_map")) or names_depth(k)
+    is_depth = lambda k, f: lerobot_depth_flag(f) or names_depth(k)
     depth_cams = [k for k, f in feats.items() if f.get("dtype") == "video" and is_depth(k, f)]
+    audio = [k for k, f in feats.items() if f.get("dtype") == "audio"]
     cams = [k for k, f in feats.items() if f.get("dtype") == "video" and k not in depth_cams]
     image_cams = [k for k, f in feats.items() if f.get("dtype") == "image" and k not in image_signals and k not in image_depths]
     if not cams:
@@ -5822,7 +6530,7 @@ def read_root(rdir: Path, rel: str) -> dict:
     annotated, annot_src = annotated_instructions(rdir / "meta", reads)
     root = {"dir": str(rdir), "rel": rel, "info": info, "version": version, "v3": v3, "fps": fps,
             "robot_type": (info or {}).get("robot_type"), "features": feats, "cams": cams, "image_cams": image_cams,
-            "image_signals": image_signals, "image_depths": image_depths, "depth_cams": depth_cams,
+            "image_signals": image_signals, "image_depths": image_depths, "depth_cams": depth_cams, "audio": audio,
             "tasks_by_index": tasks_by_index, "annotated": annotated, "annot_src": annot_src,
             "used": used, "missing": missing, "episodes": [], "recordings": [],
             "metadata_read": reads["metadata_read"], "metadata_issues": reads["metadata_issues"],
@@ -5832,16 +6540,17 @@ def read_root(rdir: Path, rel: str) -> dict:
         _episodes_v3(root, rdir, data_v3, vids_v3)
     else:
         _episodes_v2(root, rdir, data_v2, vids_v2)
+    from prepare.annotations import owner_fields, owner_sources
     for episode in root["episodes"]:
-        claims = [claim["fields"]["tasks"] for path, rows in root["episode_metadata"].get(episode["eidx"], {}).items()
-                  if not names_annotation(Path(path).name) for claim in rows if "tasks" in claim["fields"]]
+        claims = [fields["tasks"] for path, rows in owner_fields(root["episode_metadata"], episode["eidx"], ("tasks",)).items()
+                  if not names_annotation(Path(path).name) for fields in rows if "tasks" in fields]
         if len(claims) > 1:
             tasks = [[t.strip() for t in (x if isinstance(x, list) else [x]) if isinstance(t, str) and t.strip()]
                      for x in claims]
             if any(x != tasks[0] for x in tasks[1:]):
                 episode["tasks"] = []
                 root["instruction_conflicts"].add(episode["eidx"])
-                for path in root["episode_metadata"][episode["eidx"]]:
+                for path in owner_sources(root["episode_metadata"], episode["eidx"]):
                     metadata_failure(root, Path(path), f"episode {episode['eidx']} has competing tasks; "
                                      "all original claims are retained without an inferred instruction")
     if annotated and root["episodes"]:
@@ -5918,7 +6627,18 @@ def _episodes_v2(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
                 absent.append(e)
             continue
         fields = episode_row_fields(root, episode_file, row, e)
-        root["episodes"].append({"eidx": e, **fields, "data": data, "videos": vids_e})
+        audio_e = {}
+        for key in root.get("audio") or ():
+            try:
+                cand = rdir / info.get("audio_path", LEROBOT_V2_AUDIO).format(
+                    episode_chunk=e // (chunk or 1000), audio_key=key, episode_index=e)
+                p = inside(rdir, cand) if cand.exists() else None
+            except (KeyError, IndexError, ValueError):
+                p = None
+            if p is not None:
+                audio_e[key] = (p, 0.0, None)
+        root["episodes"].append({"eidx": e, **fields, "data": data, "videos": vids_e,
+                                 **({"audio": audio_e} if audio_e else {})})
     absent_note(root, absent)
     no_video_note(root, rdir, no_video)
 
@@ -5944,7 +6664,7 @@ def no_video_note(root: dict, rdir: Path, data_files: list[Path]) -> None:
     if not data_files:
         return
     where = f" in {root['rel']}" if root["rel"] else ""
-    names = sorted({Path(p).relative_to(rdir).as_posix() for p in data_files})
+    names = sorted({rel_posix(p, rdir) for p in data_files})
     shown = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
     root["missing"].append(f"{len(data_files)} episode{'s' if len(data_files) != 1 else ''}{where} "
                            f"{'have' if len(data_files) != 1 else 'has'} a data file but no video ({shown}); an "
@@ -5955,6 +6675,18 @@ def no_video_note(root: dict, rdir: Path, data_files: list[Path]) -> None:
 PACKED_UNALIGNED = "its packed videos could not be lined up with this episode's frames"
 
 
+def _episode_list_columns(p: Path) -> list[str] | None:
+    """The columns of a v3 meta/episodes table that the episode list reads: all but the per-episode statistics
+    (stats/...), which are most of the table (310 of lerobot/droid_1.0.1's 331 columns) and which annotations reads
+    itself. None (every column) when the schema does not read, so the whole read names the error as before."""
+    import pyarrow.parquet as pq
+    try:
+        names = pq.read_schema(p).names
+    except Exception:  # noqa: BLE001 - the read that follows names it
+        return None
+    return [c for c in names if not c.startswith("stats/")]
+
+
 def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path]) -> None:
     import pandas as pd
     info, where = root["info"] or {}, (f" in {root['rel']}" if root["rel"] else "")
@@ -5963,7 +6695,7 @@ def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
     for p in parts:
         try:
             with allow_quiet(quiet_allowance(p.stat().st_size)):     # one native read of the whole file
-                rows = pd.read_parquet(p).to_dict("records")
+                rows = pd.read_parquet(p, columns=_episode_list_columns(p)).to_dict("records")
             root["metadata_read"].add(p.resolve())
         except Exception as error:  # noqa: BLE001 - pyarrow on upload bytes raises many types; named by metadata_failure
             metadata_failure(root, p, plain_error(error))
@@ -6009,8 +6741,20 @@ def _episodes_v3(root: dict, rdir: Path, data_files: list[Path], vids: list[Path
                     skipped.append(eidx)
                 continue
             fields = episode_row_fields(root, p, e, eidx)
+            audio_e = {}
+            for key in root.get("audio") or ():
+                try:
+                    a = inside(rdir, rdir / info.get("audio_path", LEROBOT_V3_AUDIO).format(
+                        audio_key=key, chunk_index=int(scalar(e[f"audio/{key}/chunk_index"])),
+                        file_index=int(scalar(e[f"audio/{key}/file_index"]))))
+                    if a.exists():
+                        audio_e[key] = (a, float(scalar(e[f"audio/{key}/from_timestamp"])),
+                                        float(scalar(e[f"audio/{key}/to_timestamp"])))
+                except (KeyError, ValueError, TypeError):
+                    pass             # the signal is named as not read, with why (lerobot_audio)
             root["episodes"].append({"eidx": eidx, **fields, "data": data, "videos": vids_e,
-                                     **({"unplaced": unplaced} if unplaced else {})})
+                                     **({"unplaced": unplaced} if unplaced else {}),
+                                     **({"audio": audio_e} if audio_e else {})})
         for p, bad in unlocated.items():
             # an episode whose data file cannot be located is read from its video alone; the metadata says why
             shown = ", ".join(f"episode {i} ({why})" for i, why in bad[:20]) + (
@@ -6383,10 +7127,13 @@ def lerobot_metadata(ctx, root):
         for key in ('dtype', 'shape', 'names', FPS_KEY):
             if key in descriptor:
                 mark_json(represented, info_path, '/features/' + token + '/' + key)
-        details = descriptor.get('info') or {}
-        for key in LEROBOT_VIDEO_ENCODING:
-            if key in details:
-                mark_json(represented, info_path, '/features/' + token + '/info/' + json_token(key))
+        # LeRobot writes a video's encoder settings under 'info'; older conversions (lerobot/droid_100) under
+        # 'video_info'. Either is encoding, never evidence about the episode.
+        for where in ('info', 'video_info'):
+            details = descriptor.get(where) or {}
+            for key in LEROBOT_VIDEO_ENCODING:
+                if key in details:
+                    mark_json(represented, info_path, '/features/' + token + '/' + where + '/' + json_token(key))
     # LeRobot's own per-episode rows (meta/episodes.jsonl, episodes_stats.jsonl, v3's meta/episodes parquet) hold the
     # task text the instruction is read from, the row and video spans the reader cuts the episode by, and summary
     # statistics of declared columns that reach the prompt as rows; none of it is evidence beyond the prepared episode.
@@ -6437,11 +7184,12 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     frame_index only when each index identifies a frame of this episode. Raw times and source claims stay intact.
     """
     lerobot_metadata(ctx, root)
-    from prepare.lerobot_labels import retain_metadata, scoped_index_tables
+    from prepare.lerobot_labels import episode_index_table, own_indices, retain_metadata, scoped_index_tables
     retain_metadata(ctx, root, df, data_path)
     if df is None or not len(df):
         return
-    from prepare.annotations import BOOKKEEPING_COLUMNS, annotation_spans, language_spans, original, resolved_labels
+    from prepare.annotations import (BOOKKEEPING_COLUMNS, annotation_spans, language_spans, original, owner_fields,
+                                      resolved_labels)
     tables = scoped_index_tables(Path(root["dir"]) / "meta", df.columns, read_jsonl)
     failures = {path: original(table) for (column, path), table in tables.items() if column is None}
     owned = {column for column, _ in tables if column is not None}
@@ -6471,9 +7219,9 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     elif language and complete_language and len(set(language)) == 1 and not (
             root.get("annotated", {}).get(owner) or any(
                 isinstance(task, str) and task.strip()
-                for rows in root.get("episode_metadata", {}).get(owner, {}).values() for claim in rows
-                for task in (claim["fields"].get("tasks") if isinstance(claim["fields"].get("tasks"), list)
-                             else [claim["fields"].get("tasks")]))):
+                for rows in owner_fields(root.get("episode_metadata", {}), owner, ("tasks",)).values() for fields in rows
+                for task in (fields.get("tasks") if isinstance(fields.get("tasks"), list)
+                             else [fields.get("tasks")]))):
         ctx["instruction"] = language[0]
         ctx["instruction_note"] = "This instruction is constant recorded frame language in the episode data."
     if language and (not complete_language or len(set(language)) > 1):
@@ -6483,7 +7231,7 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
     if not columns and not failures:
         return
     for path, table in failures.items():
-        key = Path(path).relative_to(root["dir"]).as_posix()
+        key = rel_posix(path, root["dir"])
         for issue in table["issues"]:
             add_issue(ctx, "metadata_unreadable", f"{key} could not be fully read: {issue['why']}.", source=str(path))
     times = df["timestamp"].tolist() if "timestamp" in df else None
@@ -6561,10 +7309,13 @@ def lerobot_annotations(ctx, root, df, data_path, *, image_clock=False):
             root["metadata_read"].add(Path(path).resolve())
             if Path(path).suffix == ".jsonl":
                 read_jsonl(Path(path), root)
-            table_notes.setdefault(path, {})[column] = original(table)
+            # the episode keeps the indices its frames point to (DROID 1.0.1's tasks.jsonl has 49,607 rows, kept
+            # whole twice in each episode's context before), and the whole table stays at its source path
+            table_notes.setdefault(path, {})[column] = episode_index_table(table, own_indices(df, column))
             if table["issues"]:
-                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; "
-                          "every recorded field and conflicting row is retained as uploader notes.", source=str(path))
+                add_issue(ctx, "metadata_unreadable", f"{path} has unresolved {column} table claims; the rows this "
+                          "episode's frames point to are retained as uploader notes, and the whole table stays "
+                          "at its source path.", source=str(path))
     # a column that holds one text over the whole episode (task_index read through tasks.jsonl, a constant language
     # column) is a claim about the whole episode, never a step of it (label/task_claims.py): the instruction when the
     # episode has none, else a second claim beside it; its recorded span, with its source and rows, stays under
@@ -6887,12 +7638,125 @@ def lerobot_image_depth(ep, ctx, root, df, signals, *, anchor_times=None, image_
     return signals
 
 
-def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None):
+def lerobot_recorded_signals(ep, ctx, root, df, used, n, *, anchor_times=None, row=None):
     signals = recorded_signals(df, set(used) | set(root.get('image_depths') or []), n, root['features'])
+    fps = float(episode_fps(ctx, times=anchor_times, default=None)[0] or declared_fps(root) or 30.)
+    write_audio(ep, lerobot_audio(signals, root, row or {}, n, fps, anchor_times=anchor_times))
     return lerobot_image_depth(ep, ctx, root, df, signals, anchor_times=anchor_times)
 
 
+# where LeRobot keeps each audio feature's file when info.json gives no audio_path (huggingface/lerobot#2824)
+LEROBOT_V2_AUDIO = "audio/chunk-{episode_chunk:03d}/{audio_key}/episode_{episode_index:06d}.m4a"
+LEROBOT_V3_AUDIO = "audio/{audio_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.m4a"
+
+
+def audio_loudness(path: Path, start_s: float, edges: np.ndarray) -> tuple[np.ndarray, float]:
+    """((len(edges) - 1, 2) root mean square and peak, sample rate) of an audio file's samples in each window
+    [edges[i], edges[i + 1]) of its own clock, from start_s on: the per-message loudness the MCAP reader keeps for a
+    contact microphone (read_mcap's "samples"), here one window per video frame. Every channel counts; integer samples
+    are scaled to fractions of full scale. A window with no sample is NaN. Decoding streams frame by frame from a seek
+    before start_s, so a packed file of many episodes is not read whole."""
+    import av
+    m = len(edges) - 1
+    sq, cnt, peak = np.zeros(m), np.zeros(m), np.full(m, np.nan)
+    with av.open(str(path)) as c:
+        if not c.streams.audio:
+            raise ValueError("it holds no audio stream")
+        s = c.streams.audio[0]
+        rate = float(s.rate or s.codec_context.sample_rate or 0)
+        if rate <= 0:
+            raise ValueError("it states no sample rate")
+        if start_s > 1.0 and s.time_base:
+            c.seek(max(0, int((start_s - 1.0) / float(s.time_base))), stream=s, any_frame=False, backward=True)
+        for fr in c.decode(s):
+            if fr.pts is None or fr.time is None:
+                continue
+            if fr.time > edges[-1]:
+                break
+            x = fr.to_ndarray()
+            if fr.format.is_planar:
+                x = x.reshape(len(fr.layout.channels), -1)
+            else:
+                x = x.reshape(-1, len(fr.layout.channels)).T
+            if x.dtype.kind in "iu":
+                full = float(2 ** (8 * x.dtype.itemsize - 1))
+                x = (x.astype(np.float64) - (full if x.dtype.kind == "u" else 0.0)) / full
+            x = x.astype(np.float64)
+            t = fr.time + np.arange(x.shape[1]) / rate
+            i = np.searchsorted(edges, t, side="right") - 1
+            ok = (i >= 0) & (i < m)
+            if not ok.any():
+                continue
+            i, x = i[ok], x[:, ok]
+            np.add.at(sq, i, (x ** 2).sum(axis=0))
+            np.add.at(cnt, i, x.shape[0])
+            frame_peak = np.abs(x).max(axis=0)
+            np.fmax.at(peak, i, frame_peak)
+    out = np.full((m, 2), np.nan)
+    has = cnt > 0
+    out[has, 0] = np.sqrt(sq[has] / cnt[has])
+    out[has, 1] = peak[has]
+    return out, rate
+
+
+AUDIO_JSON = "audio.json"
+
+
+def write_audio(ep: Path, entries: dict) -> None:
+    """audio.json ({signal name: {"key", "path", "offset_s", "sample_rate"}}): each microphone's file and where the
+    episode clock's 0 falls in it, file time = offset_s + episode time (before context.json clock_zero_s), which
+    board/clips.py cuts the board's sound from. An episode with no sound keeps no audio.json from an earlier run."""
+    p = Path(ep) / AUDIO_JSON
+    if not entries:
+        p.unlink(missing_ok=True)
+        return
+    Path(ep).mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(entries, indent=1))
+
+
+def lerobot_audio(out: Signals, root: dict, row: dict, n: int, fps: float, *, anchor_times=None) -> dict:
+    """Each LeRobot audio feature (dtype audio, huggingface/lerobot#2824) as a signal of its loudness on the episode's
+    frames, root mean square and peak per frame, marked {"kind": "samples", "sample_rate"} as the MCAP reader marks a
+    contact microphone, so the board shows it as that sound's lane. The episode's audio is at from_timestamp (its
+    place in a packed v3 file) plus the feature's start_time_s (the audio LeRobot records before the episode's first
+    frame) plus the frame's time on the episode clock. Audio that is not uploaded or does not decode is named in
+    left_out with why, never dropped without a word. Returns each kept microphone's write_audio entry."""
+    keys = root.get("audio") or []
+    if not keys or not n:
+        return {}
+    clips = {}
+    t = np.asarray(anchor_times, dtype=np.float64) if anchor_times is not None and len(anchor_times) == n \
+        else np.arange(n) / fps
+    edges = np.append(t, t[-1] + (float(np.median(np.diff(t))) if n > 1 else 1.0 / fps))
+    for key in keys:
+        src = (row.get("audio") or {}).get(key)
+        if src is None:
+            out.left_out.append((key, "its audio file for this episode is not in the upload"))
+            continue
+        path, base, _ = src
+        info = (root["features"].get(key) or {}).get("info") or {}
+        try:
+            lead = float(info.get("start_time_s") or 0.0)
+            a, rate = audio_loudness(Path(path), base + lead, edges + base + lead)
+        except Exception as error:  # noqa: BLE001 - PyAV on upload bytes raises many types; named in left_out
+            out.left_out.append((key, f"its audio file could not be decoded ({plain_error(error)})"))
+            continue
+        if not np.isfinite(a).any():
+            out.left_out.append((key, "its audio file holds no sound in this episode's time"))
+            continue
+        kept = out.add(key, a, names=["root mean square", "peak"], origin=Path(path).name,
+                       source=f"LeRobot audio file {Path(path).resolve().relative_to(Path(root['dir']).resolve()).as_posix()}")
+        out.meta[kept].update({"kind": "samples", "sample_rate": rate})
+        clips[kept] = {"key": key, "path": str(Path(path).resolve()), "offset_s": base + lead, "sample_rate": rate}
+    return clips
+
+
 _PACKED_OWNERSHIP_LOCK = threading.RLock()
+# {id(root): (root, its packed groups, its ownership maps)} for the last few dataset roots read, newest last. The maps
+# live here and not on root, so reading an episode leaves the item it was given unchanged and a child reader passes no
+# copy of the shared root back (read_episode). Each entry holds its root, so no id is reused while it is kept.
+_PACKED_STATE: collections.OrderedDict = collections.OrderedDict()
+_PACKED_STATE_KEPT = 4
 
 
 def packed_cfr_clock(facts: dict, fps: float) -> bool:
@@ -6925,14 +7789,18 @@ def canonical_packed_row(root: dict, row: dict, fps: float | None) -> tuple[dict
 def _canonical_packed_row(root, row, fps):
     import av
     from collections import Counter
-    cache = root.setdefault('_packed_ownership', {})
-    if '_packed_groups' not in root:
+    state = _PACKED_STATE.get(id(root))
+    if state is None or state[0] is not root:
         groups = {}
         for episode in root['episodes']:
             for camera, source in episode.get('videos', {}).items():
                 if isinstance(source, tuple):
                     groups.setdefault((Path(source[0]), camera), []).append((episode, source))
-        root['_packed_groups'] = groups
+        state = _PACKED_STATE[id(root)] = (root, groups, {})
+        while len(_PACKED_STATE) > _PACKED_STATE_KEPT:
+            _PACKED_STATE.popitem(last=False)
+    _PACKED_STATE.move_to_end(id(root))
+    _, packed_groups, cache = state
     proven = {}
     for camera, source in row['videos'].items():
         if not isinstance(source, tuple):
@@ -6946,7 +7814,7 @@ def _canonical_packed_row(root, row, fps):
             if key not in cache:
                 facts = _packed_video_probe(str(path.resolve()), version)
                 owned = {}
-                entries = sorted(root['_packed_groups'].get((path, camera), []), key=lambda entry: entry[1][1])
+                entries = sorted(packed_groups.get((path, camera), []), key=lambda entry: entry[1][1])
                 dense = packed_cfr_clock(facts, fps)
                 shared_zero = (bool(entries) and bool(len(facts['pts'])) and facts['pts'][0] == 0
                                and entries[0][1][1] == 0)
@@ -7148,14 +8016,16 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
         state_issues = []
         kind, note, state, action, proof = lerobot_physical_state(
             state, action, rig, state_names, value_roles, feats, state_columns, action_columns, native_adapter,
-            state_issues)
+            state_issues, root=r)
         add_state_issues(extra, state_issues)
     if layout.failed is not None:
         state = action = None
     if proof is not None:
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_groups:
-        record_state_identity(extra, "observation.state", state_value_names(feats, state), state.shape[1])
+        record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
+            else state_value_names(feats, state), state.shape[1], state_arm_width({"state_kind": kind,
+                                                                                  "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         # no observation.state, or one with no numbers, is a state not recorded; a data file that did not come is
@@ -7296,7 +8166,7 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
             skip_when_cameras_only()
             signals = lerobot_recorded_signals(ep, ctx, r, aligned_df, _used_columns(kind, state, action, state_columns,
                                                action_columns, df=aligned_df) | set(hold_back), ctx["n_state_frames"],
-                                               anchor_times=encoded_times[anchor])
+                                               anchor_times=encoded_times[anchor], row=row)
             if partial_rows and df is not None:
                 retain_partial_publisher_table(signals, df, r['features'], hold_back)
         return finish_lerobot(ep, ctx, sources, state if kind != "none" else None, action, times, signals, df, row)
@@ -7366,7 +8236,7 @@ def convert_lerobot(item: dict, rig: str, out: Path, dataset: str, hold_back=(),
         skip_when_cameras_only()
         signals = lerobot_recorded_signals(ep, ctx, r, df, _used_columns(kind, state, action, state_columns,
                                            action_columns, df=df) | set(hold_back), ctx["n_state_frames"],
-                                           anchor_times=(times or {}).get(anchor))
+                                           anchor_times=(times or {}).get(anchor), row=row)
     return finish_lerobot(ep, ctx, sources, state if kind != "none" else None, action, times, signals, df, row)
 
 
@@ -8118,12 +8988,15 @@ def _convert_image_episode(item, rig, ep, dataset, df, fps, state, action, extra
     state_issues = []
     kind, note, state, action, proof = lerobot_physical_state(
         state, action, rig, state_names if state_names is not None else state_value_names(r["features"], state),
-        extra.get("state_value_roles"), r["features"], state_columns, action_columns, native_adapter, state_issues)
+        extra.get("state_value_roles"), r["features"], state_columns, action_columns, native_adapter, state_issues,
+        root=r)
     add_state_issues(extra, state_issues)
     if proof is not None:
         extra["state_contract"] = proof
     if state is not None and kind != "none" and not state_columns:
-        record_state_identity(extra, "observation.state", state_value_names(r["features"], state), state.shape[1])
+        record_state_identity(extra, "observation.state", (proof or {}).get("names") if (proof or {}).get("absent_joints")
+            else state_value_names(r["features"], state), state.shape[1],
+            state_arm_width({"state_kind": kind, "state_contract": proof}))
     note = StateNote(note, "layout") if note else None
     if state is None and rig != "ego_head":
         note = missing_lerobot_state(df)
@@ -8265,14 +9138,35 @@ def plan_mcap(det: dict, root: Path) -> list[dict]:
         try:
             with open(f, "rb") as fh:
                 s = make_reader(fh, validate_crcs=True).get_summary()
-        except Exception:  # noqa: BLE001 - mcap on upload bytes; a plan without a summary is read and named on conversion
+        except Exception:  # noqa: BLE001 - mcap on upload bytes; a file without a summary is read message by message
             s = None
         st = s.statistics if s else None
         secs = (st.message_end_time - st.message_start_time) / 1e9 if st and st.message_count else None
         topics = sorted({c.topic for c in s.channels.values()}) if s else []
-        items.append({"kind": "mcap", "name": Path(f).relative_to(root).with_suffix("").as_posix(), "file": Path(f),
-                      "seconds": secs, "topics": topics})
+        item = {"kind": "mcap", "name": Path(f).relative_to(root).with_suffix("").as_posix(), "file": Path(f),
+                "seconds": secs, "topics": topics}
+        if s is None:
+            # no summary (a recorder killed before its footer): every complete message before the cut is read, so
+            # the file is priced and labelled for what it holds, and cut_at says where it ends
+            item.update(mcap_cut_span(Path(f)))
+        items.append(item)
     return items
+
+
+def mcap_cut_span(path: Path) -> dict:
+    """{"seconds", "topics", "cut_at"} of an MCAP file with no summary, from its complete messages read in file order
+    (_mcap_stream): the span of their log times, their channels' topics, and how far into the recording the last
+    complete message lies. seconds is None when no complete message is left before the cut."""
+    first = last = None
+    topics = set()
+    for _, ch, msg in _mcap_stream(path):
+        t = msg.log_time
+        first, last = (t, t) if first is None else (min(first, t), max(last, t))
+        topics.add(ch.topic)
+    if first is None:
+        return {"seconds": None, "topics": [], "cut_at": None}
+    span = (last - first) / 1e9
+    return {"seconds": span, "topics": sorted(topics), "cut_at": span if sensor_cut(path) else None}
 
 
 # ---------------------------------------------------------------- HDF5
@@ -9287,15 +10181,16 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
                 names and len(names) == dims and dims in (7, 14)
                 and all(names_gripper(names[i + 6]) for i in range(0, dims, 7))
                 and all(names_joint(names[i + j]) and not names_gripper(names[i + j])
-                        for i in range(0, dims, 7) for j in range(6))):
+                        for i in range(0, dims, 7) for j in range(6))) \
+                and joint_arms(dims, rig, names) is None:
             fail(name, f"The recorded array {physical(name)} has an ambiguous action or state meaning without "
-                       "six named joints and a gripper per arm; its original values remain a signal.", "layout")
+                       "named joints and then a gripper per arm; its original values remain a signal.", "layout")
             continue
         if names is None and H5_JOINT_ARRAY.search(own(name)) and dims in (7, 14):
             # the file names no value, but the array's name says every value is a joint, so there is no gripper
             fail(name, f"Labelled from the video: the array's name says every value is a joint, so its {dims} values "
                          f"are {dims} joints and no gripper, and our checks read "
-                         + ("six joints and a gripper per arm." if rig == "teleop_arms" else
+                         + ("named joints and then a gripper per arm." if rig == "teleop_arms" else
                             "a 6D pose and an opening per gripper.") + f" The recorded state is the HDF5 array {name}.",
                  "layout")
             continue
@@ -9320,8 +10215,10 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     # half of a two arm state, left first, as joint_state reads two sided arm channels
     first = read[0]
     other = next((r for r in read[1:] if side_of(first[0]) and side_of(r[0]) not in (None, side_of(first[0]))), None)
+    # (each one arm: seven values, or the joints and gripper of an arm of another width, arm_groups)
     arms = sorted([first, other], key=lambda r: side_of(r[0]) != "left") \
-        if rig == "teleop_arms" and other and first[1].shape[1] == other[1].shape[1] == JOINT_DIMS else [first]
+        if rig == "teleop_arms" and other and first[1].shape[1] == other[1].shape[1] == arm_groups(
+            first[1].shape[1], rig, first[2])[2] else [first]
     # one side's arm whose other side's array failed is half a state, so neither is read, as joint_state reads no arm
     # when one side's channel is not the layout; the note gives the side that failed and why
     lost = ({"left": "right", "right": "left"}.get(side_of(first[0])), unsided(first[0]))
@@ -9333,21 +10230,23 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
         side = side_of(name) if len(arms) > 1 else None
         return next((k for k in signals if H5_ACTION_NAME.search(own(k)) and np.shape(signals[k]) == shape
                      and (side is None or side_of(k) == side)
-                     and qualify(k)[0] == state_layout(shape[1], rig, meta.get(name, {}).get("names"))[0]
+                     and qualify(k)[0] == arm_groups(shape[1], rig, meta.get(name, {}).get("names"))[0]
                      and (meta.get(k) or {}).get("aligned_by") not in (COARSE_CLOCK, ALIGNED_CAMERA)
                      and not (meta.get(k) or {}).get("clock_problem")
                      and filled(np.asarray(signals[k], dtype=np.float64),
-                                state_layout(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
+                                arm_groups(shape[1], rig, meta[k].get("names"))[0])[0] is not None), None)
     combined_names = [value for _, _, names in arms for value in names]
-    if state_layout(len(combined_names), rig, combined_names)[0] == "none":
+    combined_kind, _, combined_width = arm_groups(len(combined_names), rig, combined_names)
+    if combined_kind == "none":
         return None, None, None, None, StateNote(
             "Recorded state groups do not share one supported physical layout; original values remain signals.", "layout")
     acts = [command(name, a.shape) for name, a, _ in arms]
     arm_dims = [a.shape[1] for _, a, _ in arms]
     if identity_ctx is not None:
-        record_state_groups(identity_ctx, [(source_claims[name], nm, a.shape[1]) for name, a, nm in arms])
+        record_state_groups(identity_ctx, [(source_claims[name], nm, a.shape[1], combined_width)
+                                           for name, a, nm in arms])
         from prepare.state_contract import declared_contract, source_action_semantics
-        kind = state_layout(len(combined_names), rig, combined_names)[0]
+        kind = combined_kind
         command = None
         if all(acts):
             action_names = [value for key in acts for value in meta[key]["names"]]
@@ -9364,7 +10263,7 @@ def h5_state(signals: Signals, rig: str, q: np.ndarray, files: list[str] | None 
     action = None
     if all(acts):
         action = np.concatenate([
-            filled(qualify(k)[2], state_layout(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
+            filled(qualify(k)[2], arm_groups(len(meta[k]["names"]), rig, meta[k]["names"])[0])[0] for k in acts],
             axis=1)
         for k in acts:
             signals.pop(k)
@@ -9785,6 +10684,30 @@ def convert_item_left_unread(it: dict, rig: str, out: Path, dataset: str, scope:
     return ctx, after, list(LEFT_UNREAD)
 
 
+def _pickled(value) -> bytes | None:
+    try:
+        return pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:  # noqa: BLE001 - a value that does not pickle is never taken as unchanged
+        return None
+
+
+def item_changes(read, it: dict, *args):
+    """read(it, *args) (convert_item or convert_item_left_unread), with the item it returns replaced by what the read
+    changed of it: ({key: value} for each key it added or replaced, [keys it removed]). A value the read left as it
+    was is not passed back, so the caller keeps its own object: the items of one upload share their dataset's root
+    (every episode's metadata row), and a copy of it passed back from the child reader of every episode stayed on that
+    episode's item, which grew a convert of lerobot/berkeley_autolab_ur5 by about 24MB per episode."""
+    before = {key: _pickled(value) for key, value in it.items()}
+    result = read(it, *args)
+    after = result[1]
+    changed = {}
+    for key, value in after.items():
+        was = before.get(key)
+        if was is None or _pickled(value) != was:
+            changed[key] = value
+    return (result[0], (changed, [key for key in before if key not in after]), *result[2:])
+
+
 def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> dict:
     """convert_item in a child process (prepare.isolation). A native reader (HDF5's C library, a video or
     decompression codec) can loop forever or crash on damaged bytes, and no Python boundary stops either. A read that
@@ -9800,7 +10723,8 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
     sources = current_sources()
     before = {p.name for p in out.iterdir()}
     try:
-        ctx, after = run_isolated(with_hdf5_sources, sources, convert_item, it, rig, out, dataset, scope, watch=out)
+        ctx, after = run_isolated(with_hdf5_sources, sources, item_changes, convert_item, it, rig, out, dataset, scope,
+                                  watch=out)
         stopped = None
     except ReaderStopped as error:
         stopped = error
@@ -9808,8 +10732,8 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
         for name in {p.name for p in out.iterdir()} - before:
             shutil.rmtree(out / name, ignore_errors=True)
         try:
-            ctx, after, left = run_isolated(with_hdf5_sources, sources, convert_item_left_unread, it, rig, out,
-                                            dataset, scope, watch=out, mode='cameras')
+            ctx, after, left = run_isolated(with_hdf5_sources, sources, item_changes, convert_item_left_unread, it,
+                                            rig, out, dataset, scope, watch=out, mode='cameras')
         except ReaderStopped as again:
             raise ReaderStopped(f"its reader {stopped}, and read again with its cameras alone it {again}") from again
         ctx['read_cameras_only'] = {'why': f"its reader {stopped}", 'left_unread': left}
@@ -9817,9 +10741,10 @@ def read_episode(it: dict, rig: str, out: Path, dataset: str, scope: dict) -> di
                   "with its cameras alone, " + (f"which left unread {_and_words(left)}." if left else
                                                 "which left nothing else of it unread."))
         write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
-    if after is not it:
-        it.clear()
-        it.update(after)
+    changed, removed = after
+    for key in removed:
+        it.pop(key, None)
+    it.update(changed)
     return ctx
 
 
@@ -10174,6 +11099,21 @@ def mcap_has_camera(path: Path) -> bool:
     return any(CAMERA_SCHEMA.search(s) for _, s in mcap_channels(path))
 
 
+def mcap_card_topics(path: Path) -> dict:
+    """{"cams", "joints", "grippers"}: the topics of an MCAP file an upload card names before payment, from its
+    channels (mcap_channels, scanned when it has no summary). Joints are sensor_msgs/JointState channels and any
+    channel named joint_states; one named for a gripper (GRIPPER_WORDS) is a gripper."""
+    cams, joints, grippers, schema_of = [], [], [], {}
+    for topic, schema in mcap_channels(path):
+        schema_of[topic] = schema
+        if CAMERA_SCHEMA.search(schema):
+            cams.append(topic)
+        elif ROS_JOINT_STATE.search(schema) or re.search(r"joint_?states?", topic, re.I):
+            (grippers if _names_word(topic, GRIPPER_WORDS) else joints).append(topic)
+    # topics and schemaOf as read.js mcapSummary gives them, so the page reads a cut file as it reads a whole one
+    return {"cams": cams, "joints": joints, "grippers": grippers, "topics": sorted(schema_of), "schemaOf": schema_of}
+
+
 # ---------------------------------------------------------------- recorded joint state, from any MCAP
 
 # A channel is an arm's joints when its messages carry a joint vector under one of these names (sensor_msgs/JointState's
@@ -10411,6 +11351,28 @@ def join_joint_pieces(held: dict, more: dict) -> dict | None:
     return joined
 
 
+ROS_JOINT_STATE = re.compile(r"(^|/)sensor_msgs/(msg/)?JointState$")
+GRIPPER_WORDS = ("gripper", "finger", "fingers", "jaw", "claw", "hand", "ee")
+# a JointState position of a prismatic joint is in metres (REP 103): a joint named for a rail, a lift, a slider or a
+# linear axis
+PRISMATIC_WORDS = ("rail", "slider", "slide", "lift", "linear", "prismatic", "elevator", "telescopic")
+
+
+def ros_joint_units(schema, fields, names, units: list) -> list:
+    """The units of a sensor_msgs/JointState row by ROS convention (REP 103): its positions are radians for revolute
+    joints. The message has no units field, so without this every ROS recording reads as undeclared. A value named
+    for a gripper (its opening is in radians, metres or a raw count, by robot) stays unknown, as does one named for a
+    prismatic joint (PRISMATIC_WORDS), whose position REP 103 gives in metres, and any unit the channel or message
+    declares wins over the convention."""
+    name = getattr(schema, "name", "") or ""
+    if not ROS_JOINT_STATE.search(name) or not fields or fields[0][0] != "position":
+        return units
+    width = fields[0][1]
+    named = lambda i, words: bool(names) and i < len(names) and _names_word(names[i], words)
+    return [u if u is not None or i >= width or named(i, GRIPPER_WORDS) or named(i, PRISMATIC_WORDS) else "rad"
+            for i, u in enumerate(units)]
+
+
 def mcap_joint_streams(paths: list[Path], q: np.ndarray | None = None, unread: list | None = None,
                        *, capture_clock: bool = False, notes: list | None = None) -> dict:
     """{key: {"t": seconds on the recording's clock, "pos": rows, "names": the value names its messages give, or None,
@@ -10493,6 +11455,7 @@ def mcap_joint_streams(paths: list[Path], q: np.ndarray | None = None, unread: l
                     values = {claim[index] for claim in claims if claim[index] is not None}
                     units.append(next(iter(values)) if len(values) == 1 else
                                  "conflicting units" if values else None)
+                units = ros_joint_units(schema, fields, names, units)
                 if names is not None:
                     units = [units[names.index(name)] for name in c["groups"][i][0]]
                 r["units"] = units if "units" not in r or r["units"] == units else ["conflicting units"] * len(row)
@@ -11036,7 +11999,7 @@ def compose_mcap_arms(streams: dict, q: np.ndarray, clock: str) -> dict:
                 continue
             names = (parts[0]["names"] + (parts[1]["names"] or [_topic(streams, grip)])) \
                 if parts[0]["names"] else None
-            if state_layout(7, "teleop_arms", names)[0] != "joints":
+            if seven_value_layout(7, "teleop_arms", names)[0] != "joints":
                 continue
             components = {_topic(streams, key): streams[key].get("fields") or
                           {streams[key]["field"]} for key in [arm, grip]}
@@ -11068,7 +12031,8 @@ def qualify_arm_stream(streams: dict, key: str, issues: list | None = None) -> t
 def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
                 issues: list | None = None) -> tuple[np.ndarray | None, np.ndarray | None, StateNote | None]:
     """(state, action, note): the arms' joints and grippers interpolated onto the anchor camera's frame times q (the
-    same clock as the streams), 7 values per arm, left arm first; the leader or command channels, when they match, as
+    same clock as the streams), 7 values per arm (or the joints and gripper of an arm of another width), left arm
+    first; the leader or command channels, when they match, as
     the action. None with a note when the streams are not a layout the checks read ("layout") or an arm does not
     cover the footage ("short", StateNote). Each arm channel is qualified as every reader's state is
     (qualify_arm_stream), and the reader issues that finds go into issues."""
@@ -11085,12 +12049,15 @@ def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
         return None, None, StateNote("Labelled from the cameras, because the recorded arm channels do not say "
                                      "which arm is which.", "layout")
     dims = [streams[st[s]]["pos"].shape[1] for s in order]
-    if any(d != JOINT_DIMS for d in dims):
+    # each arm channel is one arm: six joints and a gripper, or as many joints as its value names give and then its
+    # gripper (joint_arms: a Franka's seven), every arm the same width
+    one_arm = lambda s: joint_arms(dims[order.index(s)], "teleop_arms", streams[st[s]].get("names")) == 1
+    if any(d != JOINT_DIMS for d in dims) and not (len(set(dims)) == 1 and all(one_arm(s) for s in order)):
         return None, None, StateNote(f"Labelled from the cameras, because the recorded arms have "
-                                     f"{' and '.join(map(str, dims))} values per frame and our checks read six joints "
-                                     "and a gripper per arm.", "layout")
+                                     f"{' and '.join(map(str, dims))} values per frame and our checks read named "
+                                     "joints and then a gripper per arm.", "layout")
     for s in order:
-        # the channel's own value names settle six joints and a gripper against seven joints (a Franka arm)
+        # the channel's own value names settle joints and a gripper against joints alone (a Franka arm's seven)
         kind, why = qualify_arm_stream(streams, st[s], issues)
         if kind != "joints":
             return None, None, StateNote(why or ("Labelled from the cameras, because the recorded arm channels name "
@@ -11127,7 +12094,7 @@ def joint_state(streams: dict, q: np.ndarray, *, clock: str | None = None,
                                      f"{gap_words(gap[1], float(q[0]))}.", "short")
     state = np.concatenate([r for r, _ in rows], axis=1)
     action = None
-    if all(s in act and streams[act[s]]["pos"].shape[1] == JOINT_DIMS and covers(act[s])
+    if all(s in act and streams[act[s]]["pos"].shape[1] == dims[0] and covers(act[s])
            and qualify_arm_stream(streams, act[s])[0] == "joints"
            and coarse_rows(streams[act[s]]["t"])[1] is None and not streams[act[s]].get("clock_errors")
            and (not clock or streams[act[s]].get("clocks", {clock}) == {clock}) for s in order):
@@ -11154,7 +12121,7 @@ def _sides(streams: dict, role: bool) -> dict:
         names = streams[t].get("names")
         # only a set whose names state_layout reads as six joints and a gripper is an arm (never a hand of 7 joints)
         if named[t] is None and streams[t]["pos"].shape[1] == JOINT_DIMS and names \
-                and state_layout(JOINT_DIMS, "teleop_arms", names)[0] == "joints":
+                and seven_value_layout(JOINT_DIMS, "teleop_arms", names)[0] == "joints":
             said = {side_of(str(n)) for n in names}
             named[t] = said.pop() if len(said) == 1 else None
     pair = lambda by: {"left", "right"} <= {by[t] for t in keys if streams[t]["pos"].shape[1] == JOINT_DIMS}
@@ -11166,7 +12133,7 @@ def _arm_rank(streams: dict, key: str) -> tuple:
     # over an unnamed one, and the one with the most readings, never the first label
     s = streams[key]
     dims, names = s["pos"].shape[1], s.get("names")
-    fits = names is not None and state_layout(dims, "teleop_arms", names)[0] == "joints"
+    fits = names is not None and seven_value_layout(dims, "teleop_arms", names)[0] == "joints"
     return dims != JOINT_DIMS, -dims, _topic(streams, key), not fits, names is None, -len(s["t"]), key
 
 
@@ -11189,7 +12156,8 @@ def joint_state_order(arms: dict) -> list[str]:
 def record_joint_state_identity(ctx: dict, streams: dict) -> None:
     arms = arm_streams(streams, False)
     keys = [arms[s] for s in joint_state_order(arms)]
-    record_state_groups(ctx, [(_topic(streams, k), streams[k].get("names"), streams[k]["pos"].shape[1])
+    record_state_groups(ctx, [(_topic(streams, k), streams[k].get("names"), streams[k]["pos"].shape[1],
+                               arm_groups(streams[k]["pos"].shape[1], "teleop_arms", streams[k].get("names"))[2])
                               for k in keys])
     from prepare.state_contract import declared_contract
     def contract(selected):
@@ -13319,6 +14287,7 @@ def attach_structured_notes(items: list[dict], registry_items: list[dict] | None
             nf["names"] = FolderNames(registry.takes, registry.names,
                 previous.whole if previous else {}, registry.own,
                 registry.bare_digits | (previous.bare_digits if previous else frozenset()))
+        reserved = None
         for it, file, aliases in entries:
             if id(it) not in selected:
                 continue
@@ -13327,13 +14296,17 @@ def attach_structured_notes(items: list[dict], registry_items: list[dict] | None
             it["side_notes"] = {"files": [file], "camera_files": camera_files, "side_metadata": True,
                                 "metadata_issues": (it.get("root") or {}).get("metadata_issues", []),
                                 "metadata_dirs": [d / "meta"] if it["kind"] == "lerobot" else [],
-                                "metadata_reserved": lerobot_metadata_paths(d) if it["kind"] == "lerobot" else set(),
+                                # one folder's reserved paths, found once and shared (read only) by its episodes
+                                "metadata_reserved": (reserved if reserved is not None else
+                                                      (reserved := lerobot_metadata_paths(d)))
+                                if it["kind"] == "lerobot" else set(),
                                 "note_folder": {"dir": d, "name": aliases[0], "aliases": aliases,
                                                 "episode": it["name"], "names": registry}}
 
 
-def add_side_notes(ep: Path, ctx: dict, item: dict) -> dict:
-    """Recorded task text keeps priority. Applicable outside files remain attributed claims from the uploader."""
+def add_side_notes(ep: Path, ctx: dict, item: dict, *, write: bool = True) -> dict:
+    """Recorded task text keeps priority. Applicable outside files remain attributed claims from the uploader.
+    write=False leaves context.json to the caller (convert writes an episode's context once)."""
     got = episode_notes(item)
     for issue in got["issues"] + item.get("metadata_issues", []):
         add_issue(ctx, issue["kind"], issue["text"])
@@ -13353,7 +14326,8 @@ def add_side_notes(ep: Path, ctx: dict, item: dict) -> dict:
         previous = ctx.setdefault("source", {}).get("note_files", [])
         names = [str(p.relative_to(item["note_folder"]["dir"])) for p in got["read"]]
         ctx["source"]["note_files"] = list(dict.fromkeys(previous + names))
-    write_atomic(ep / "context.json", ctx, indent=1, default=str)
+    if write:
+        write_atomic(ep / "context.json", ctx, indent=1, default=str)
     return ctx
 
 
@@ -13410,7 +14384,7 @@ def absent_take_notes(items: list[dict]) -> set[Path]:
             for p in episode_notes(view)["absent"]}
 
 
-LEROBOT_PARTS = ("meta", "data", "videos", "images")
+LEROBOT_PARTS = ("meta", "data", "videos", "images", "audio")
 
 
 def lerobot_own(p: Path, rdirs: list[Path]) -> bool:
@@ -13469,17 +14443,17 @@ def unread_files(root: Path, det: dict, items: list[dict]) -> list[str]:
     parts = det["parts"] if det.get("parts") else [det]
     rdirs = [Path(r) for p in parts for r in p.get("roots") or []]
     vid_dirs = {Path(p).parent for p in files_under(root) if p.suffix.lower() in VIDEO_EXT}
-    notes = {p.resolve() for p in opened_notes(items) | absent_take_notes(items)}
+    notes = {_resolved(p) for p in opened_notes(items) | absent_take_notes(items)}
     notes |= {p for it in items for p in (it.get("root") or {}).get("metadata_read", ())}
     notes |= {(root / name).resolve() for name, _ in det.get("annotation_tables", [])}
     notes |= {Path(p).resolve() for it in items for p in it.get("rig_descriptions_naming") or ()}
     out = []
     for p in files_under(root):
         x = p.suffix.lower()
-        internal = any(r in p.parents and p.relative_to(r).parts[0] in ("data", "videos", "images") for r in rdirs)
-        if internal or p.resolve() in notes:
+        internal = any(r in p.parents and p.relative_to(r).parts[0] in ("data", "videos", "images", "audio") for r in rdirs)
+        if internal or _resolved(p) in notes:
             continue
-        if any(p.resolve() in lerobot_metadata_paths(r) for r in rdirs):
+        if any(_resolved(p) in lerobot_metadata_paths(r) for r in rdirs):
             out.append(p.relative_to(root).as_posix())
             continue
         if x == ".jsonl" and next(_jsonl_rows(p), None) is None:
@@ -14135,9 +15109,10 @@ def table_rows_for(tables: list, item: dict) -> list[dict]:
     return got[:TABLE_MAX_ROWS_PER_EPISODE] if 0 < len(got) <= TABLE_MAX_ROWS_PER_EPISODE * 5 else []
 
 
-def add_table_notes(ep: Path, ctx: dict, rows: list[dict]) -> dict:
+def add_table_notes(ep: Path, ctx: dict, rows: list[dict], *, write: bool = True) -> dict:
     """The table rows that name an episode, added to its uploader notes (claims the model checks against the video),
-    and a task text among them (a column named for the task) as its instruction when it has none."""
+    and a task text among them (a column named for the task) as its instruction when it has none. write=False leaves
+    context.json to the caller (convert writes an episode's context once)."""
     if not rows:
         return ctx
     prev = ctx.get("uploader_notes", ctx.get("uploader_annotation"))
@@ -14155,7 +15130,8 @@ def add_table_notes(ep: Path, ctx: dict, rows: list[dict]) -> dict:
             ctx["instruction_note"] = "This instruction is the task text in a table the uploader sent with the episode."
             (ep / "instruction.txt").write_text(task + "\n")
     ctx.setdefault("source", {})["tables"] = sorted({r["table"] for r in rows})
-    write_atomic(ep / "context.json", ctx, indent=1, default=str)
+    if write:
+        write_atomic(ep / "context.json", ctx, indent=1, default=str)
     return ctx
 
 
@@ -14259,7 +15235,8 @@ def convert(root: Path, rig: str, out: Path, dataset: str, max_seconds: float, g
     root, bag_notes = ros2_bag.stage(root, out.parent / "upload_unpacked")
     opened = opened + bag_notes
     from prepare.hdf_metadata import authorized_sources
-    with authorized_sources([*files_under(root), *(p for folder in apart for p in files_under(folder))]):
+    with authorized_sources([*files_under(root), *(p for folder in apart for p in files_under(folder))]), \
+            upload_listings(out):
         return _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_context,
                                selected_file, opened, apart)
 
@@ -14306,7 +15283,6 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
     pairs = [(it, upload) for it in items] + alone
     det.setdefault("missing", []).extend(alone_notes)
     out.mkdir(parents=True, exist_ok=True)
-    total = 0.0
     report = {"format": det["format"], "version": det.get("version"), "rig": rig,
               "episodes": [], "skipped": [], "failed": [], "notes": [],
               "used": opened + list(det.get("used") or []), "missing": list(det.get("missing") or [])}
@@ -14316,6 +15292,23 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
     report['missing'].extend(archive_damage)
     past = f"past the first {max_seconds / 60:g} minutes"
     full = False
+    # The names in out before the next read, kept here as reads add and this loop removes folders, rather than listed
+    # for every episode: listing a folder of tens of thousands of episodes once per episode grew with their square. A
+    # read writes one folder, out/<episode_id>, and a failed read is cleaned up by what it left beside those names.
+    names = set(os.listdir(out))
+    work = _EpisodeWork(len(pairs))
+    try:
+        report = _read_and_finish(pairs, report, rig, out, dataset, max_seconds, root, archive_damage, past, full,
+                                  names, work)
+    finally:
+        work.close()
+    return report
+
+
+def _read_and_finish(pairs, report, rig, out, dataset, max_seconds, root, archive_damage, past, full, names, work):
+    """convert's loop over the planned episodes and the measures across them (_convert_upload)."""
+    from prepare.annotations import source_context, merge_source_contexts
+    total = 0.0
     for it, source in pairs:
         known = it["seconds"] if it["seconds"] is not None else 0.0      # unknown until converted; measured below
         first = not report["episodes"]
@@ -14324,7 +15317,6 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # in upload order, as the upload page chooses them (read.js chooseEpisodes)
             report["skipped"].append({"name": it["name"], "why": past})
             continue
-        before = {p.name for p in out.iterdir()}
         try:
             item_root = (it.get('root') or {}).get('dir')
             own_context = {}
@@ -14340,19 +15332,23 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # exception, not a list of expected types, is reported with its type, and what the reader left half
             # written is removed so no later step mistakes it for an episode.
             import shutil
-            for name in {p.name for p in out.iterdir()} - before:
+            left = set(os.listdir(out)) - names
+            for name in left:
                 shutil.rmtree(out / name, ignore_errors=True)
+            names |= {name for name in left if os.path.lexists(out / name)}
             why = plain_error(e) if isinstance(e, (ValueError, OSError)) else f"it could not be read ({type(e).__name__}: {e})"
             report["failed"].append({"name": it["name"], "why": why})
             print(f"convert: {it['name']}: {type(e).__name__}: {e}", file=sys.stderr)
             continue
+        names.add(ctx['episode_id'])
+        context_path = out / ctx['episode_id'] / 'context.json'
         if item_root and own_issues:
             add_part_issues(ctx, own_issues)
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            work.write(context_path, ctx)
         if archive_damage:
             for damage in archive_damage:
                 add_issue(ctx, 'archive_damaged', damage)
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            work.write(context_path, ctx)
         # an HDF5 reader merges the upload's scope with the file's own (convert_hdf5), so its context already holds the
         # declared task mode the two agree on, and none when they disagree
         if 'task_mode' in scope and it['kind'] != 'hdf5':
@@ -14362,28 +15358,37 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             if ctx.get('collection_note') and ctx['collection_note'] not in notes:
                 notes.append(ctx['collection_note'])
             ctx['collection_note'] = '\n'.join(notes)
+        # Each step below changed ctx and then wrote all of it to context.json, up to five whole writes an episode.
+        # Nothing between them reads the file, so only the last write is made, once (stale), with the same bytes.
+        stale = False
         if (ctx.get('source') or {}).get('atomic_action_spans') and declares_openaoe(root, scope):
             openaoe_notes(ctx, Path(str((it.get("files") or [""])[0])).parent.name)
-            write_atomic(out / ctx["episode_id"] / "context.json", ctx, indent=1, default=str)
+            stale = True
         if len(scope) > 1:
             from prepare.annotations import represented_scope
             it['scope_metadata_read'] = represented_scope(ctx, [source["metadata_root"],
                                                                 *([Path(item_root)] if item_root else [])])
-            write_atomic(out / ctx['episode_id'] / 'context.json', ctx, indent=1, default=str)
+            stale = True
         if it.get("side_notes"):
-            ctx = add_side_notes(out / ctx["episode_id"], ctx, it["side_notes"])
+            ctx = add_side_notes(out / ctx["episode_id"], ctx, it["side_notes"], write=False)
+            stale = True
         metadata_issues = (it.get("root") or {}).get("metadata_issues", [])
         if metadata_issues:
             for issue in metadata_issues:
                 add_issue(ctx, issue["kind"], issue["text"])
                 if issue["text"] not in report["missing"]:
                     report["missing"].append(issue["text"])
-            write_atomic(out / ctx["episode_id"] / "context.json", ctx, indent=1, default=str)
+            stale = True
         if source["tables"]:
-            ctx = add_table_notes(out / ctx["episode_id"], ctx, table_rows_for(source["tables"], it))
+            rows = table_rows_for(source["tables"], it)
+            ctx = add_table_notes(out / ctx["episode_id"], ctx, rows, write=False)
+            stale = stale or bool(rows)
+        if stale:
+            work.write(context_path, ctx)
         secs = float(episode_seconds(ctx, ep_dir=out / ctx["episode_id"]))
         if first and secs > max_seconds + 1:
             # one recording longer than the whole limit: its first max_seconds are labelled, never nothing
+            work.wait(context_path)
             ctx = trim_episode(out / ctx["episode_id"], max_seconds)
             report["used"].append(f"{it['name']} is {secs / 60:.1f} minutes long; its first {max_seconds / 60:g} minutes "
                                   "were labelled.")
@@ -14392,6 +15397,7 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             # the measured length is longer than the file's header claimed: never label past the cap, and never delete
             # what fits under it; its first minutes up to the cap are labelled, as the first episode's are
             room = max_seconds - total
+            work.wait(context_path)
             if room >= TRIM_MIN_S:
                 ctx = trim_episode(out / ctx["episode_id"], room)
                 report["used"].append(f"{it['name']} is {secs / 60:.1f} minutes long, longer than its file's header "
@@ -14404,6 +15410,8 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
             else:
                 import shutil
                 shutil.rmtree(out / ctx["episode_id"], ignore_errors=True)
+                if not os.path.lexists(out / ctx["episode_id"]):
+                    names.discard(ctx["episode_id"])
                 report["skipped"].append({"name": it["name"], "why": past})
             continue
         total += secs
@@ -14411,17 +15419,17 @@ def _convert_upload(root, rig, out, dataset, max_seconds, grouping, ownership_co
         # within a second of the limit the minutes are used up, as the upload page counts them (read.js
         # chooseEpisodes): a later episode is listed, never converted and then deleted for not fitting
         full = full or total >= max_seconds - 1
-    used, missing = sensor_lines(out, report["episodes"])
+    work.drain()
+    ids = [e["episode_id"] for e in report["episodes"]]
+    # every accepted episode's files read once, on the workers, for the report's sensor lines and the measures below
+    readings = work.map(functools.partial(_episode_readings, str(out)), ids)
+    used, missing = _sensor_report(report["episodes"], [r["sensor_files"] for r in readings])
     report["used"] += used
     report["missing"] += missing
     notes = sorted({e["state_note"] for e in report["episodes"] if e.get("state_note")})
     report["notes"] += notes
     report["seconds"] = round(total, 2)
-    ids = [e["episode_id"] for e in report["episodes"]]
-    measure_gripper_range(out, ids)
-    measure_depth_ranges(out, ids)
-    measure_signal_scales(out, ids)
-    measure_contacts(out, ids)
+    _measure_across(out, ids, readings, work)
     return report
 
 
@@ -14429,13 +15437,22 @@ def sensor_lines(out: Path, episodes: list[dict]) -> tuple[list[str], list[str]]
     """(used, missing) report lines saying exactly what became of each sensor file (source "sensor_files", written by
     note_sensors): on how many episodes it was placed by its own clock, placed from both starts, or listed with the
     reason. A file listed on every episode it went with is in missing, any other in used."""
-    by: dict[str, dict[str, list[str]]] = {}
+    files = []
     for e in episodes:
         try:
             ctx = json.loads((Path(out) / e["episode_id"] / "context.json").read_text())
         except (OSError, ValueError):  # named when the board is built (context_unreadable)
+            files.append(None)
             continue
-        for name, how in ((ctx.get("source") or {}).get("sensor_files") or {}).items():
+        files.append((ctx.get("source") or {}).get("sensor_files") or {})
+    return _sensor_report(episodes, files)
+
+
+def _sensor_report(episodes: list[dict], files: list) -> tuple[list[str], list[str]]:
+    """sensor_lines from each episode's sensor_files as its context.json gives them (None: it does not read)."""
+    by: dict[str, dict[str, list[str]]] = {}
+    for e, sensor_files in zip(episodes, files):
+        for name, how in (sensor_files or {}).items():
             by.setdefault(name, {}).setdefault(how, []).append(e["name"])
     used, missing = [], []
     count = lambda xs: f"{len(xs)} episode{'s' if len(xs) != 1 else ''}"
@@ -14468,34 +15485,14 @@ def episode_row(it: dict, ctx: dict, secs: float) -> dict:
 def measure_contacts(out: Path, ids: list[str]) -> int:
     """Each episode's contacts (label/contacts.py), found with the upload's signal scales and written as
     context["contacts"], so the labeller, the checks and the board read one list. Returns how many were found."""
-    from label import contacts as lc
-    from label import episode as me
     total = 0
     for i in ids:
-        d = Path(out) / i
-        if not (d / "signals.npz").exists():
+        if not (Path(out) / i / "signals.npz").exists():
             continue
-        try:
-            ep = me.load(d)
-            sig = ep.get("signals") or {}
-            n = len(next(iter(sig.values()))) if sig else 0
-            found = lc.find(sig, ep.get("signal_meta") or {}, np.array([me.frame_time(ep, k) for k in range(n)]))
-        except Exception as e:  # noqa: BLE001 - one episode whose contacts cannot be measured is named, the rest go on
-            print(f"contacts: {i}: {type(e).__name__}: {e}", file=sys.stderr)
-            # the episode says its contacts were not measured, so no contact list never reads as no contact. One
-            # whose context does not read is reported when it is built (context_unreadable)
-            try:
-                ctx = json.loads((d / "context.json").read_text())
-            except (OSError, ValueError):
-                continue
-            add_issue(ctx, "part_unreadable", f"The contacts could not be measured from the recorded signals "
-                      f"({type(e).__name__}); the episode keeps its cameras and signals without them.")
-            write_atomic(d / "context.json", ctx, indent=1, default=str)
-            continue
-        ctx = json.loads((d / "context.json").read_text())
-        ctx["contacts"] = found
-        write_atomic(d / "context.json", ctx, indent=1, default=str)
-        total += len(found)
+        found, said = _finish_episode(str(out), (i, None, {}, True))
+        if said:
+            print(said, file=sys.stderr)
+        total += found
     return total
 
 
@@ -14548,7 +15545,6 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
     upload (label/signals.py), written into each episode's context.json signal entry as "rest" and "swing", so the
     activity of a glove's pressure, and the colour of its map on the board, mean the same raw distance from rest in
     every episode: a light touch in one episode never looks like a hard grip in another."""
-    from label import signals as sg
     rows, where = {}, {}
     for i in ids:
         d = Path(out) / i
@@ -14562,6 +15558,22 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
                 if s["key"] in z.files and int(s.get("dims") or 0) <= SIGNAL_MAX_VALUES:
                     rows.setdefault(s["name"], []).append(np.asarray(z[s["key"]], dtype=np.float64))
                     where.setdefault(s["name"], []).append(d)
+    scales = _signal_scales(rows)
+    for name, sc in scales.items():
+        for d in set(where[name]):
+            p = d / "context.json"
+            ctx = json.loads(p.read_text())
+            for s in ctx.get("signals") or []:
+                if s["name"] == name:
+                    s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
+                                                                             "episodes of this upload")
+            write_atomic(p, ctx, indent=1, default=str)
+    return scales
+
+
+def _signal_scales(rows: dict) -> dict:
+    """{signal name: {"rest", "swing", "episodes"}} from {name: [each episode's rows]} (measure_signal_scales)."""
+    from label import signals as sg
     scales = {}
     for name, arrs in rows.items():
         if len({a.shape[1] for a in arrs}) != 1:
@@ -14574,15 +15586,6 @@ def measure_signal_scales(out: Path, ids: list[str]) -> dict:
         _, swing = sg._distance(a, rest)
         scales[name] = {"rest": [round(float(x), 6) for x in rest], "swing": round(float(swing), 6),
                         "episodes": len(arrs)}
-    for name, sc in scales.items():
-        for d in set(where[name]):
-            p = d / "context.json"
-            ctx = json.loads(p.read_text())
-            for s in ctx.get("signals") or []:
-                if s["name"] == name:
-                    s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
-                                                                             "episodes of this upload")
-            write_atomic(p, ctx, indent=1, default=str)
     return scales
 
 
@@ -14602,18 +15605,220 @@ def measure_gripper_range(out: Path, ids: list[str]) -> list | None:
     for d in todo:
         with np.load(d / "state.npz") as z:
             st = z["state"]
-        if st.ndim == 2 and st.shape[1] % 7 == 0:
-            vals.append(np.asarray(st[:, 6::7], dtype=np.float64).ravel())
-    if not vals:
+        width = state_arm_width(ctxs[d])
+        if st.ndim == 2 and st.shape[1] % width == 0:
+            vals.append(np.asarray(st[:, width - 1::width], dtype=np.float64).ravel())
+    rng = _gripper_range(vals)
+    if rng is None:
         return None
-    v = np.concatenate(vals)
-    v = v[np.isfinite(v)]
-    if not len(v):
-        return None
-    rng = [round(float(np.percentile(v, 0.5)), 6), round(float(np.percentile(v, 99.5)), 6)]
     for d in todo:
         c = ctxs[d]
         c["gripper_range"] = rng
         c["gripper_range_note"] = f"measured across the {len(todo)} episodes of this upload"
         write_atomic(d / "context.json", c, indent=1, default=str)
     return rng
+
+
+def _gripper_range(vals: list) -> list | None:
+    """[shut, open] from each episode's gripper readings (measure_gripper_range), or None when there are none."""
+    if not vals:
+        return None
+    v = np.concatenate(vals)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return None
+    return [round(float(np.percentile(v, 0.5)), 6), round(float(np.percentile(v, 99.5)), 6)]
+
+
+# ---------------------------------------------------------------- convert's per-episode file work, on worker processes
+#
+# Past its reads, convert writes each episode's context.json and reads every episode's files again to measure ranges
+# across the upload (_measure_across). On a network volume each file opened costs milliseconds, and context.json is
+# written as indented JSON, which Python encodes without its C encoder, so done one episode at a time this was about
+# 0.14s an episode: 3.4h for an upload of 87k episodes. Each of these steps reads or writes one episode's files only, so
+# they run on PARALLEL workers (forked processes) while the loop goes on in order, and every file still ends with the
+# bytes the one-at-a-time code wrote: a write is queued with a copy of the context taken when it is asked for, a later
+# step that reads the file waits for it (_EpisodeWork.wait), and the measures collect their results in episode order.
+
+CONVERT_WORKERS: int | None = None    # worker processes; None: ARGUS_CONVERT_WORKERS, else the CPUs this process may use
+PARALLEL_FROM = 64                    # an upload of fewer episodes does this work in its own process
+QUEUED_WRITES = 512                   # context writes queued at once, beyond which the loop waits for the oldest
+
+
+def convert_workers() -> int:
+    if CONVERT_WORKERS:
+        return int(CONVERT_WORKERS)
+    if os.environ.get("ARGUS_CONVERT_WORKERS"):
+        return max(1, int(os.environ["ARGUS_CONVERT_WORKERS"]))
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
+class _EpisodeWork:
+    """Writes and reads of single episodes' files for one convert, on a pool of forked worker processes when the
+    upload holds PARALLEL_FROM episodes or more (and the platform forks safely, Linux), in this process otherwise."""
+
+    def __init__(self, episodes: int):
+        self.pool, self.pending = None, collections.OrderedDict()
+        workers = convert_workers()
+        if episodes >= PARALLEL_FROM and workers > 1 and sys.platform.startswith("linux"):
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            from label import contacts, episode, signals  # noqa: F401 - imported before the fork, not in each worker
+            self.pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
+            self.workers = workers
+
+    def write(self, path: Path, ctx: dict) -> None:
+        """write_atomic(path, ctx, indent=1, default=str), as ctx is now, after any write of path still queued."""
+        self.wait(path)
+        if self.pool is None:
+            write_atomic(path, ctx, indent=1, default=str)
+            return
+        import pickle
+        try:
+            blob = pickle.dumps(ctx, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception:  # noqa: BLE001 - a context that does not pickle is written here, as it always was
+            write_atomic(path, ctx, indent=1, default=str)
+            return
+        while len(self.pending) >= QUEUED_WRITES:
+            self.pending.popitem(last=False)[1].result()
+        self.pending[Path(path)] = self.pool.submit(_write_context, str(path), blob)
+
+    def wait(self, path: Path) -> None:
+        """Return once a queued write of path is on disk (raising what it raised)."""
+        fut = self.pending.pop(Path(path), None)
+        if fut is not None:
+            fut.result()
+
+    def drain(self) -> None:
+        while self.pending:
+            self.pending.popitem(last=False)[1].result()
+
+    def map(self, fn, items: list) -> list:
+        """[fn(x) for x in items], in order, on the workers when there are any."""
+        if self.pool is None:
+            return [fn(x) for x in items]
+        return list(self.pool.map(fn, items, chunksize=max(1, min(64, len(items) // (self.workers * 8) or 1))))
+
+    def close(self) -> None:
+        if self.pool is not None:
+            try:
+                self.drain()
+            finally:
+                self.pool.shutdown(wait=True)
+                self.pool = None
+
+
+def _write_context(path: str, blob: bytes) -> None:
+    import pickle
+    write_atomic(Path(path), pickle.loads(blob), indent=1, default=str)
+
+
+def _episode_readings(out: str, i: str) -> dict:
+    """What the report and the measures across the upload read of one accepted episode: its context's sensor_files
+    (None when it does not read, as sensor_lines skips it), its gripper readings when measure_gripper_range would
+    measure it, its signal rows as measure_signal_scales takes them, and whether it has depth.json and signals.npz.
+    A context.json that does not read raises where those functions raised."""
+    d = Path(out) / i
+    p = d / "context.json"
+    got = {"sensor_files": None, "gripper_todo": False, "gripper": None, "signals": [],
+           "depth": (d / "depth.json").exists(), "contacts": (d / "signals.npz").exists()}
+    try:
+        ctx, error = json.loads(p.read_text()), None
+    except (OSError, ValueError) as e:
+        ctx, error = None, e
+    if ctx is not None:
+        got["sensor_files"] = (ctx.get("source") or {}).get("sensor_files") or {}
+    if (d / "state.npz").exists():
+        if error is not None:
+            raise error
+        if ctx.get("state_kind") in ("joints", "ee_pose") and "gripper_range" not in ctx:
+            got["gripper_todo"] = True
+            with np.load(d / "state.npz") as z:
+                st = z["state"]
+            width = state_arm_width(ctx)
+            if st.ndim == 2 and st.shape[1] % width == 0:
+                got["gripper"] = np.asarray(st[:, width - 1::width], dtype=np.float64).ravel()
+    if got["contacts"] and p.exists():
+        if error is not None:
+            raise error
+        with np.load(d / "signals.npz") as z:
+            for s in ctx.get("signals") or []:
+                if s["key"] in z.files and int(s.get("dims") or 0) <= SIGNAL_MAX_VALUES:
+                    got["signals"].append((s["name"], np.asarray(z[s["key"]], dtype=np.float64)))
+    return got
+
+
+def _measure_across(out: Path, ids: list[str], readings: list[dict], work: _EpisodeWork) -> None:
+    """measure_gripper_range, measure_depth_ranges, measure_signal_scales and measure_contacts over the accepted
+    episodes, with the same files as running them one after another: the ranges come from readings (one read of each
+    episode, _episode_readings), and each episode's context.json is then written once with all of them
+    (_finish_episode), not once per measure and once more per signal."""
+    out = Path(out)
+    todo = [i for i, r in zip(ids, readings) if r["gripper_todo"]]
+    rng = _gripper_range([r["gripper"] for r in readings if r["gripper"] is not None]) if todo else None
+    grip = {i: (rng, f"measured across the {len(todo)} episodes of this upload") for i in todo} if rng else {}
+    measure_depth_ranges(out, [i for i, r in zip(ids, readings) if r["depth"]])
+    rows, where = {}, {}
+    for i, r in zip(ids, readings):
+        for name, a in r["signals"]:
+            rows.setdefault(name, []).append(a)
+            where.setdefault(name, []).append(i)
+    scales = _signal_scales(rows)
+    per = {}
+    for name, sc in scales.items():
+        for i in set(where[name]):
+            per.setdefault(i, {})[name] = sc
+    jobs = [(i, grip.get(i), per.get(i, {}), r["contacts"]) for i, r in zip(ids, readings)]
+    for _, said in work.map(functools.partial(_finish_episode, str(out)), jobs):
+        if said:
+            print(said, file=sys.stderr)
+
+
+def _finish_episode(out: str, job: tuple) -> tuple[int, str | None]:
+    """One episode's part of _measure_across: (episode id, (gripper range, its note) or None, {signal name: scale},
+    whether to find its contacts). Its context.json is written once, as measure_gripper_range, measure_signal_scales
+    and then measure_contacts would leave it. Returns (contacts found, the line measure_contacts prints or None)."""
+    from label import contacts as lc
+    from label import episode as me
+    i, grip, scales, contacts = job
+    d = Path(out) / i
+    p = d / "context.json"
+    ctx = None
+    if grip is not None or scales:
+        ctx = json.loads(p.read_text())
+        if grip is not None:
+            ctx["gripper_range"] = grip[0]
+            ctx["gripper_range_note"] = grip[1]
+        for s in ctx.get("signals") or []:
+            sc = scales.get(s["name"])
+            if sc is not None:
+                s.update(rest=sc["rest"], swing=sc["swing"], scale_note=f"measured across the {sc['episodes']} "
+                                                                         "episodes of this upload")
+    if not contacts:
+        if ctx is not None:
+            write_atomic(p, ctx, indent=1, default=str)
+        return 0, None
+    try:
+        # the episode as the file will read once written, so the contacts are found with its scales
+        ep = me.load(d, None if ctx is None else json.loads(json.dumps(ctx)))
+        sig = ep.get("signals") or {}
+        n = len(next(iter(sig.values()))) if sig else 0
+        found = lc.find(sig, ep.get("signal_meta") or {}, np.array([me.frame_time(ep, k) for k in range(n)]))
+    except Exception as e:  # noqa: BLE001 - one episode whose contacts cannot be measured is named, the rest go on
+        said = f"contacts: {i}: {type(e).__name__}: {e}"
+        # the episode says its contacts were not measured, so no contact list never reads as no contact. One whose
+        # context does not read is reported when it is built (context_unreadable)
+        if ctx is None:
+            try:
+                ctx = json.loads(p.read_text())
+            except (OSError, ValueError):
+                return 0, said
+        add_issue(ctx, "part_unreadable", f"The contacts could not be measured from the recorded signals "
+                  f"({type(e).__name__}); the episode keeps its cameras and signals without them.")
+        write_atomic(p, ctx, indent=1, default=str)
+        return 0, said
+    if ctx is None:
+        ctx = json.loads(p.read_text())
+    ctx["contacts"] = found
+    write_atomic(p, ctx, indent=1, default=str)
+    return len(found), None

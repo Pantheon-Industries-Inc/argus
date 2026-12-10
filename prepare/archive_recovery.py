@@ -1,7 +1,55 @@
 """Bounded recovery of ZIP member bytes, with checksum damage kept explicit."""
 from contextlib import contextmanager
+import contextvars
+import os
 import struct
+import time
 import zlib
+
+# What recovering one archive may cost, whatever its indexes claim. A damaged header has a few places its data can
+# start, but a crafted archive can offer tens of thousands (every ZIP signature after it) and point every directory
+# entry at the same member, so each candidate would inflate the member again: hours of work from a small file. Each
+# archive's recovery checks at most CANDIDATES starts per member, reads at most RECOVERY_READ_FACTOR times the
+# archive's own length (plus RECOVERY_READ_FLOOR) while checking them, and stops after RECOVERY_SECONDS.
+CANDIDATES = 64
+RECOVERY_READ_FACTOR = 4
+RECOVERY_READ_FLOOR = 64 << 20
+RECOVERY_SECONDS = float(os.environ.get('ARGUS_ARCHIVE_RECOVERY_SECONDS', 300))
+
+
+class RecoveryLimit(ValueError):
+    """Recovering an archive would take more work than any real damage needs."""
+
+
+class Work:
+    """One archive's recovery budget: bytes read to check candidates, a deadline, and checks already made."""
+
+    def __init__(self, path, length: int):
+        self.name = os.path.basename(str(path))
+        self.left = RECOVERY_READ_FACTOR * length + RECOVERY_READ_FLOOR
+        self.deadline = time.monotonic() + RECOVERY_SECONDS
+        self.seen = {}
+
+    def spend(self, n: int) -> None:
+        self.left -= n
+        if self.left < 0 or time.monotonic() > self.deadline:
+            raise RecoveryLimit(f'{self.name} is damaged in a way that would take too long to recover')
+
+
+_WORK = contextvars.ContextVar('archive_recovery_work', default=None)
+
+
+@contextmanager
+def _budget(path, length: int):
+    """The recovery budget of this archive, shared by every scan and check made for it."""
+    if _WORK.get() is not None:
+        yield _WORK.get()
+        return
+    token = _WORK.set(Work(path, length))
+    try:
+        yield _WORK.get()
+    finally:
+        _WORK.reset(token)
 
 
 class ChecksumReader:
@@ -212,7 +260,7 @@ def _ending_starts(source, base: int, compressed: int, length: int) -> list[int]
     where another ZIP record begins. A few candidates, each then checked against the member's checksum."""
     source.seek(base + compressed)
     block = source.read(HEADER_FIELDS + 4)
-    starts = [base + i for i in range(len(block)) if block[i:i + 4] in SIGNATURES]
+    starts = [base + i for i in range(len(block)) if block[i:i + 4] in SIGNATURES][:CANDIDATES]
     if base <= length - compressed <= base + HEADER_FIELDS:
         starts.append(length - compressed)
     return starts
@@ -223,11 +271,20 @@ def _verified(source, start: int, compressed: int, method: int, size: int, crc: 
     one that would inflate past any limit, is only a candidate that does not match."""
     if start < 0 or start + compressed > length or method not in (0, 8):
         return False
+    work = _WORK.get()
+    key = (start, compressed, method, size, crc)
+    if work is not None:
+        if key in work.seen:
+            return work.seen[key]
+        work.spend(compressed)
     try:
         got = _content(source, start, compressed, method, size + 1)
     except ValueError:
-        return False
-    return got is not None and got[2] and got[0] == size and got[1] == crc
+        got = None
+    ok = got is not None and got[2] and got[0] == size and got[1] == crc
+    if work is not None:
+        work.seen[key] = ok
+    return ok
 
 
 def _measure(source, entry: dict, length: int, budget: int):
@@ -279,9 +336,10 @@ def scan_local(path, max_files: int, max_bytes: int) -> tuple[list[dict], list[s
     are reported, so one damaged header never hides the members after it."""
     entries, damage, total = [], [], 0
     length = path.stat().st_size
-    with path.open('rb') as source:
+    with _budget(path, length) as work, path.open('rb') as source:
         position = 0
         while position + 30 <= length:
+            work.spend(0)
             if len(entries) >= max_files:
                 raise ValueError('local ZIP members exceed the upload file limit')
             entry = read_local_header(source, position, length)
@@ -411,6 +469,13 @@ def checked_directory(path, infos, max_files, max_bytes):
         return bool(info.flag_bits & 8) and (tail[12:16] in SIGNATURES or tail[20:24] in SIGNATURES
                                               or end + 12 == length or end + 20 == length)
 
+    with _budget(path, length):
+        return _checked_directory(path, infos, max_files, max_bytes, length, described, bounded)
+
+
+def _checked_directory(path, infos, max_files, max_bytes, length, described, bounded):
+    if sum(not info.is_dir() for info in infos) > max_files:
+        raise ValueError(f'{path.name} lists more files than one upload may hold')
     agree, disagree = [], []
     with path.open('rb') as source:
         for info in infos:
@@ -429,6 +494,7 @@ def checked_directory(path, infos, max_files, max_bytes):
     replaced = {}
     with path.open('rb') as source:
         for info in list(disagree):
+            _WORK.get().spend(0)
             entry = _directory_entry(source, info, length)
             if entry is not None:
                 replaced[info] = entry

@@ -58,13 +58,13 @@ def test_http_rejected_selection_fails_over_without_replaying_received_rounds(in
     def provider(req, timeout):
         content = json.loads(req.data)['messages'][0]['content']
         key = req.get_header('Authorization').split()[-1]
-        selection = next((p['text'] for p in content if p.get('text', '').startswith(ea.SELECTION)), None)
+        selection = next((p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n')), None)
         inspected = any(p.get('text', '').startswith('INSPECTED EVIDENCE') for p in content)
         calls.append((key, selection is not None, inspected))
         if key == 'sk-or-empty' and (not received_first or inspected):
             raise urllib.error.HTTPError(req.full_url, 402, 'Payment Required', {}, io.BytesIO(b'{"error":{"code":402}}'))
         if selection is not None and not inspected:
-            page = json.loads(selection.split('FIELD INVENTORY\n', 1)[1])
+            page = json.loads(selection.split('\n', 1)[1])
             field = next(f for f in page['fields'] if 'samples' in f.get('available_modes', []))
             reply = {'requests': [{'field_id': field['id'], 'mode': 'samples'}]}
         else:
@@ -103,7 +103,7 @@ def test_module_cli_retires_rejected_key_without_losing_paid_inspection_or_route
         body = json.loads(req.data)
         content = body['messages'][0]['content']
         key = req.get_header('Authorization').split()[-1]
-        selection = next((p['text'] for p in content if p.get('text', '').startswith(ea.SELECTION)), None)
+        selection = next((p['text'] for p in content if p.get('text', '').startswith('FIELD INVENTORY\n')), None)
         inspected = any(p.get('text', '').startswith('INSPECTED EVIDENCE') for p in content)
         routed = body['model'] == route.ROUTE_MODEL
         calls.append((key, routed, selection is not None, inspected))
@@ -112,7 +112,7 @@ def test_module_cli_retires_rejected_key_without_losing_paid_inspection_or_route
         if routed:
             answer = {'fine_detail': False, 'why': 'whole-object view is sufficient'}
         elif selection is not None and not inspected:
-            page = json.loads(selection.split('FIELD INVENTORY\n', 1)[1])
+            page = json.loads(selection.split('\n', 1)[1])
             field = next(f for f in page['fields'] if 'samples' in f.get('available_modes', []))
             answer = {'requests': [{'field_id': field['id'], 'mode': 'samples'}]}
         else:
@@ -435,8 +435,8 @@ def test_distinct_routes_dispatch_concurrently_and_keep_build_failure_costs(tmp_
 
 
 def test_cache_warmup_answers_the_first_of_a_variant_before_sending_the_rest(tmp_path, monkeypatch):
-    # both episodes share one prompt variant, so the second may only go out once the first has its reply
-    # (label/harness.py cache_warmup); without the warm-up both would be in flight together
+    # both episodes share one prompt variant, so the second waits for the first (label/harness.py cache_warmup),
+    # here for its reply, which comes well inside CACHE_WARMUP_S; without the warm-up both would be in flight together
     eps = [episode(tmp_path, 'episode_a', 'Place the cup.'),
            episode(tmp_path, 'episode_b', 'Read the label.')]
     events, lock = [], threading.Lock()
@@ -455,6 +455,30 @@ def test_cache_warmup_answers_the_first_of_a_variant_before_sending_the_rest(tmp
     harness.run_batch(eps, job / 'run' / 'out', keys=['sk-or-fixture'], concurrency=2, force=False, max_spend=1,
                       **args())
     assert events == ['start', 'end', 'start', 'end']
+
+
+def test_cache_warmup_sends_the_rest_when_the_first_reply_outlasts_cache_warmup_s(tmp_path, monkeypatch):
+    # a first reply that takes longer than CACHE_WARMUP_S no longer holds the rest back: an ego job's two parts used to
+    # take two full request times (247s, then 226s) to save about $0.011 of cached instructions
+    eps = [episode(tmp_path, 'episode_a', 'Place the cup.'),
+           episode(tmp_path, 'episode_b', 'Read the label.')]
+    events, lock = [], threading.Lock()
+    def provider(*a, **kw):
+        with lock:
+            events.append('start')
+        time.sleep(.5)
+        with lock:
+            events.append('end')
+        return {'usage': {'cost': .004}, 'choices': [{'message': {'content': '{}'}}]}
+    monkeypatch.delenv('ARGUS_CACHE_WARMUP', raising=False)
+    monkeypatch.setattr(harness, 'CACHE_WARMUP_S', .05)
+    monkeypatch.setattr(route, '_CACHE', {})
+    monkeypatch.setattr(harness, 'call_model', provider)
+    monkeypatch.setattr(harness.me, 'build_request', build_failure)
+    job = tmp_path / 'job'
+    harness.run_batch(eps, job / 'run' / 'out', keys=['sk-or-fixture'], concurrency=2, force=False, max_spend=1,
+                      **args())
+    assert events == ['start', 'start', 'end', 'end']
 
 
 def test_concurrent_routes_cannot_dispatch_beyond_reserved_budget(tmp_path, monkeypatch):
@@ -662,6 +686,8 @@ def test_successful_final_retains_routing_invoice_and_width(tmp_path, monkeypatc
     assert label_spend_complete(job) is complete
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 @pytest.mark.parametrize('final_reply', ['truncated', 'unparseable', 'key_exhausted'])
 def test_final_retry_reuses_paid_route_receipt(tmp_path, monkeypatch, final_reply):
     ep = observed_packed_episode(tmp_path)

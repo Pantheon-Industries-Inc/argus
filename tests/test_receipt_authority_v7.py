@@ -53,6 +53,8 @@ def test_cap_refusal_does_not_hide_received_refresh(tmp_path, monkeypatch):
     assert calls.count('final') == 3 and output_spend(out) == pytest.approx(.015)
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_binding_repair_agrees_with_board_and_compare(tmp_path, monkeypatch):
     ep = recording(tmp_path, np.arange(12) / 30); out = tmp_path / 'out'
     transport_fixture(monkeypatch, iter([(complete_reply.text('A hand reaches.'), 'stop')]))
@@ -80,6 +82,8 @@ def test_newest_refresh_controls_readers_and_billing(tmp_path, monkeypatch):
     assert result['cost'] == pytest.approx(.012)
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_completed_mixed_limits_resume_without_payment(tmp_path, monkeypatch):
     eps = episodes(tmp_path, 2); out = tmp_path / 'out'
     calls = transport_fixture(monkeypatch, iter([
@@ -118,6 +122,8 @@ def test_structured_quota_rejection_is_parsed_before_display_truncation(monkeypa
         harness._post(harness.OPENAI_URL, {}, 'sk-fixture', 1)
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 @pytest.mark.parametrize('refresh', [False, True])
 def test_gate_counts_paid_unusable_reply_before_grading(tmp_path, monkeypatch, refresh):
     from gate import score
@@ -199,6 +205,8 @@ def test_review_named_retry_preserves_cap_and_history(tmp_path, monkeypatch):
     assert result['final_cost_history'][-1]['finish_reason'] == 'length'
 
 
+# past its one automatic resend (label/harness.py MODEL_REPLY_RESENDS), which tests/test_empty_timeline_reply.py covers
+@pytest.mark.usefixtures('resends_used_up')
 def test_reparse_received_history_retains_newer_financial_receipt(tmp_path, monkeypatch):
     ep = recording(tmp_path, np.arange(12) / 30); out = tmp_path / 'out'
     transport_fixture(monkeypatch, iter([(complete_reply.text('A hand reaches.'), 'stop')]))
@@ -335,6 +343,8 @@ def test_reference_cost_matches_spend_after_refused_refresh(tmp_path, monkeypatc
     assert harness.run_batch([ep], out, **options()) == 0
     original = (out / (ep.name + '.json')).read_bytes()
     refresh = options(); refresh.update(force=True, max_tokens=1_000_000)
+    # the refresh's final request asks for the whole million tokens at once, whatever the first limit is
+    monkeypatch.setattr(harness, 'FINAL_ANSWER_TOKENS', dict.fromkeys(harness.FINAL_ANSWER_TOKENS, 1_000_000))
     harness.run_batch([ep], out, **refresh)
     # the refresh's final request cannot fit the cap, so no evidence selection is bought for it
     assert calls == ['selection', 'final']
@@ -390,8 +400,9 @@ def test_absent_final_response_is_not_a_schema_failure(tmp_path, monkeypatch, pr
     assert result['status'] == 'no_response'
     assert counts['no_response'] == 1 and counts['unparsed'] == 0
     assert counts['parse_share'] is None
-    # a lost response is sent again automatically, at most AUTO_RESENDS more times, and is still no_response
-    assert calls == ([] if mode == 'cap' else ['selection'] + ['final'] * (1 + harness.AUTO_RESENDS))
+    # a response lost to our own timeout is sent again automatically once (CLIENT_TIMEOUT_RESENDS), and is still
+    # no_response
+    assert calls == ([] if mode == 'cap' else ['selection'] + ['final'] * (1 + harness.CLIENT_TIMEOUT_RESENDS))
 
 
 def test_history_only_annotation_publishes_through_comparison_board(tmp_path):

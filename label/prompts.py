@@ -230,7 +230,9 @@ Rules:
   climbing back to where it had been.
 - Times in start_s/end_s must be drawn from the frame timestamps you
   were given (interpolate between them if needed).
-- Cover the whole episode with no large unexplained gaps.
+- Cover the whole episode with no large unexplained gaps. The timeline is never empty: where nothing
+  of the task is seen (the cameras miss the work, or nothing happens), that stretch is one idle step
+  whose action says what is seen.
 - key_events is the SHORT list of moments a human would mark to judge
   progress on THIS task, at the granularity that matters for it, not the
   dense per-action list. Cup stacking -> each cup picked and each cup
@@ -269,6 +271,13 @@ Rules:
   demonstration that succeeded, and must not be confused with one that never got there. Only
   use it when the full predicate was actually seen to hold, not when the task merely came
   close.
+  Later work that builds on the goal does not undo it. When the instruction names a stage of
+  larger work the demonstrator carries on with (pick up the cube, then carry it to the tray
+  and release it there), the goal's end state ends because the work moves past it, not
+  because anything reverses it: the outcome is success, and completed_at_s is the frame the
+  goal was reached, since the result counts as held while the work builds on it. An undo
+  reverses or loses the result: a reset for the next attempt, a knock or a drop, or the object
+  put back where it came from.
 - goal_reached_at_s is the FIRST frame at which the full success_predicate held, whether or
   not it then lasted: for success it equals completed_at_s; for success_then_undone it is the
   moment the goal was achieved (completed_at_s stays null, because the predicate does not hold
@@ -592,7 +601,9 @@ Rules:
   progress is only climbing back to where it had been.
 - Times in start_s/end_s must be drawn from the frame timestamps you
   were given (interpolate between them if needed).
-- Cover the whole episode with no large unexplained gaps.
+- Cover the whole episode with no large unexplained gaps. The timeline is never empty: where nothing
+  of the task is seen (the cameras miss the work, or nothing happens), that stretch is one idle step
+  whose action says what is seen.
 - key_events is the SHORT list of moments a human would mark to judge
   progress within each activity in tasks, at the granularity that matters for it, not the
   dense per-action list. Cup stacking -> each cup picked and each cup

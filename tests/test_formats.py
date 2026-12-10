@@ -4972,6 +4972,28 @@ def test_lerobot_dataset_totals_stay_recorded_but_leave_the_prompt_notes(tmp_pat
     assert 'total_frames' not in ctx['uploader_annotation'] and 'splits' not in ctx['uploader_annotation']
 
 
+def test_video_encoder_settings_under_video_info_are_not_evidence(tmp_path):
+    """lerobot/droid_100's info.json keeps each camera's encoder settings under 'video_info'. Read as evidence, they
+    sent every episode to inspection and so labelled each alone (staging job R5Ra1oUR7LOI5ib2DgmY, 2026-12-09)."""
+    from label.source_eligibility import needs_extra_evidence
+    encoder = {'video.fps': 15.0, 'video.codec': 'av1', 'video.pix_fmt': 'yuv420p', 'video.is_depth_map': False,
+               'has_audio': False}
+    camera = {'dtype': 'video', 'shape': [180, 320, 3], 'names': ['height', 'width', 'channel']}
+    info = {'codebase_version': 'v3.0', 'robot_type': 'Franka', 'fps': 15,
+            'features': {'observation.images.wrist_image_left': {**camera, 'video_info': encoder},
+                         'observation.images.exterior_image_1_left': {**camera, 'info': encoder}}}
+    ctx = {'episode_index': 0}
+    f.lerobot_metadata(ctx, {'dir': str(tmp_path), 'info': info})
+    assert not needs_extra_evidence(ctx)
+    # a depth video's calibration says how stored values map to distance, so it stays evidence under either key
+    depth = {**camera, 'video_info': {**encoder, 'video.depth_min': 0.1}}
+    ctx = {'episode_index': 0}
+    f.lerobot_metadata(ctx, {'dir': str(tmp_path), 'info': {**info, 'features': {'observation.images.depth': depth}}})
+    assert needs_extra_evidence(ctx)
+    assert f.lerobot_depth_flag({'video_info': {'video.is_depth_map': True}})
+    assert not f.lerobot_depth_flag(info['features']['observation.images.wrist_image_left'])
+
+
 def test_trimmed_lerobot_producers_bound_signal_summaries_to_the_camera_window():
     """Both raw table layouts must drop signal rows past a preparation duration cap."""
     import json
@@ -5406,3 +5428,20 @@ def test_a_handheld_camera_is_mounted_however_its_name_is_written(name):
     # while HandHeld (hand and held) still did; a handheld camera is held in the hand, so it is mounted
     assert f.is_mount_named(name)
     assert f.mounted_side("handheld_left") == "left"
+
+
+def test_an_episode_with_data_but_no_video_is_named_through_a_linked_root():
+    """inside() gives resolved paths while a dataset's root stays as the caller named it, so the two differ when the
+    upload's path holds a link: Modal mounts its jobs volume at /data/jobs, a link to /__modal/volumes/<id>. Naming a
+    packed v3 episode whose data file came and whose video did not (a part of lerobot/droid_1.0.1) then raised
+    "is not in the subpath of" as the uploader's error."""
+    camera = 'observation.images.cam_high'
+    with tempfile.TemporaryDirectory() as t:
+        real = Path(t) / 'volume'
+        _episode_row_upload(real / 'J' / 'upload', 'v3', {f'videos/{camera}/file_index': 1})
+        (Path(t) / 'jobs').symlink_to(real)
+        up = Path(t) / 'jobs' / 'J' / 'upload'
+        rep = f.convert(up, 'teleop_arms', up.parent / 'episodes', 'ds', 1e6)
+        named = [m for m in rep['missing'] if 'data file but no video' in m]
+        assert len(named) == 1 and 'data/chunk-000/file-000.parquet' in named[0], rep['missing']
+        assert len(rep['episodes']) == 1

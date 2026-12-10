@@ -82,8 +82,10 @@ def apply_context(context: dict, record: dict, overrides: dict | None = None, *,
     owner = _owner(context, episode_id)
     result = copy.deepcopy(context)
     fields, limitations = [], list(resolved.get("limitations") or [])
+    from label.dictionary import episode_bindings
+    everyone = set(resolved.get("inventory", {}).get("episodes") or [])
     for field in resolved.get("inventory", {}).get("fields", []):
-        bindings = [binding for binding in field.get("bindings", []) if binding.get("episode") == owner]
+        bindings = episode_bindings(field, owner, everyone)
         if not bindings:
             continue
         matched = [binding for binding in bindings if _bound(context, field, binding)]

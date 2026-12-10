@@ -67,6 +67,7 @@ from checks.vendor import public_dataset_adapter_qc as up
 from checks.camera_intervals import to_anchor
 from label import episode as me
 from label import frames as mf
+from label import state as ms
 from label.atomic import write_atomic
 from prepare.state_notes import STATE_WHY, NOT_RECORDED, LAYOUT
 from prepare.signal_alignment import recorder_arrival
@@ -213,10 +214,13 @@ def canonical_states(ep: dict) -> dict:
     out = {"states": states, "valid": valid, "actors": names, "kind": kind, "nonfinite": [], "shape_ok": True}
     if kind == "none":
         return out
-    if s.ndim != 2 or s.shape[1] not in (7, 14):
+    # each arm's recorded values: seven, or the joints and gripper of an arm of another number of joints (arm_width);
+    # the canonical layout keeps seven per actor, the gripper seventh, and leaves a joint state's joints unread
+    w = me.arm_width(ep)
+    if s.ndim != 2 or s.shape[1] not in (w, 2 * w):
         out["shape_ok"] = False
         return out
-    n_act = s.shape[1] // 7
+    n_act = s.shape[1] // w
     a, b = me.state_span(ep)
     # a stretch the reader left untracked (prepare/formats.py fill_tracked: an actor with no reading for longer than it
     # fills) is a data issue of its own (state_untracked), so its empty rows are not repeated as broken values here
@@ -225,7 +229,7 @@ def canonical_states(ep: dict) -> dict:
     # cannot be compared, so no step is read across them, and they are not a broken value of the recording
     moved = me.map_change_frames(ep)
     for g in range(n_act):
-        block = s[a:b, 7 * g:7 * g + 7]
+        block = s[a:b, w * g:w * g + w]
         # a row with a missing (NaN) or infinite value is reported and left out (invalid); every other row is checked
         ok = np.isfinite(block).all(axis=1)
         bad = ~ok & ~(np.isnan(block).all(axis=1) if untracked else False) & ~moved[a:b, g]
@@ -239,7 +243,7 @@ def canonical_states(ep: dict) -> dict:
             if len(rows):
                 states[rows, o + 3:o + 6] = Rotation.from_euler("xyz", block[ok, 3:6]).as_rotvec()
             valid[rows, o:o + 6] = True
-        states[rows, o + 6] = block[ok, 6]
+        states[rows, o + 6] = block[ok, w - 1]
         valid[rows, o + 6] = True
     return out
 
@@ -420,6 +424,31 @@ def extract(ep_dir: Path) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ assess
+
+def sensor_picture(ctx: dict, v: str) -> str | None:
+    """Why camera v's pictures are a sensor's own image rather than a scene seen in light, or None for a camera. A
+    tactile pad's image (GelSight, DIGIT, a fingertip camera) is dark or uniform whenever nothing touches it, and a
+    depth or other sensor image has no exposure in the camera sense, so the exposure and contrast checks do not judge
+    them. The class is the one every other reader uses (label/camera_class.py camera_class, from a recorded role, the
+    field dictionary's role, a touch name or a touch device), plus a declared sensor or depth role."""
+    from label.camera_class import camera_class
+    from label.dictionary_context import camera_content_role, image_role, prepared_interpretation, SENSOR_CONTENT_ROLES
+    try:
+        decided = camera_class(ctx, v)
+        if decided["tactile"]:
+            return f"a tactile sensor's own image ({decided['basis']})"
+        content = camera_content_role(ctx, v)
+        if content and content["role"] in ("sensor", "tactile"):
+            return f"a sensor's own image ({content['provenance']} content role {content['role']})"
+        role = image_role(prepared_interpretation(ctx, v, "camera").get("role")) or ""
+        meta = (ctx.get("cameras") or {}).get(v) or {}
+        declared = " ".join(str(meta.get(k) or "") for k in ("sensor_type", "content_role", "recorded_role", "role"))
+        if role in SENSOR_CONTENT_ROLES or "depth" in role or "depth" in declared.lower():
+            return f"a sensor's own image (role {role or declared.strip()})"
+    except Exception:  # noqa: BLE001 - an undecided camera is judged as a camera, as before
+        return None
+    return None
+
 
 def _r(status: str, why: str | None = None, events=None, metrics=None) -> dict:
     return {"status": status, "why": why, "events": events or [], "metrics": metrics or {}}
@@ -698,10 +727,18 @@ def assess(feats: dict) -> dict:
     # ---- clocks (filtering.py:463-504, 1530-1541, 1774-1790)
     gap_min = float(extra["gap_min_s"])
 
-    def clock(values_s: np.ndarray, label: str, camera: str | None):
-        """Repeat-or-backwards events, gap events and metrics of one clock (seconds per frame)."""
+    def clock(values_s: np.ndarray, label: str, camera: str | None, start: float | None = None):
+        """Repeat-or-backwards events, gap events and metrics of one clock (seconds per frame). An event on a camera
+        clock that began before the main camera (start, the timeline's first moment) is placed at the start, where
+        the board can show and seek to it, and its evidence keeps the time it really had."""
         dup_ev, gap_ev = [], []
         values_s = np.asarray(values_s, dtype=np.float64)
+
+        def at(i: int) -> tuple[float, str]:
+            t = round(float(values_s[i]), 2)
+            if start is None or not np.isfinite(start) or t >= round(start, 2):
+                return t, ""
+            return round(start, 2), f" (at {t - start:.2f}s, before the main camera's first frame)"
         if not np.isfinite(values_s).all():
             return [], [], {"status": "not_assessed", "why": f"the {camera or 'state'} capture clock contains nonfinite values"}
         # Reject unrepresentable seconds before multiplying or casting them into the upstream int64 clock.
@@ -714,8 +751,9 @@ def assess(feats: dict) -> dict:
         dts = up._strict_timestamps(tns, label, reasons)
         if any(r.endswith("_non_monotonic_or_duplicate") for r in reasons):
             bad = np.flatnonzero(dts <= 0)
-            dup_ev.append(_ev(f"{len(bad)} frame times on the {camera or 'state'} clock repeat or go backwards",
-                              round(float(values_s[bad[0] + 1]), 2), camera))
+            t, before = at(int(bad[0]) + 1)
+            dup_ev.append(_ev(f"{len(bad)} frame times on the {camera or 'state'} clock repeat or go backwards{before}",
+                              t, camera))
         # Repeated stamps describe clock resolution, not zero-length capture intervals. Keep their events above
         # and compare positive intervals using the same upstream gap rule, retaining the original frame indices.
         positive = np.flatnonzero(dts > 0)
@@ -723,9 +761,10 @@ def assess(feats: dict) -> dict:
         idx = [int(positive[i]) for i in gm["gap_interval_indices"] if dts[positive[i]] >= gap_min]
         for i in idx[:5]:
             floor = f" and at least {gap_min * 1000:.0f} ms" if gap_min > 0 else ""
+            t, before = at(i)
             gap_ev.append(_ev(f"{dts[i] * 1000:.0f} ms between frames where the clock's median is "
                               f"{gm['median_dt_s'] * 1000:.1f} ms (rule: over {gm['gap_threshold_s'] * 1000:.1f} ms"
-                              f"{floor})", round(float(values_s[i]), 2), camera))
+                              f"{floor}){before}", t, camera))
         if len(idx) > 5:
             gap_ev[-1]["evidence"] += f"; {len(idx)} such gaps in total"
         mets = {"median_dt_ms": round(gm["median_dt_s"] * 1000, 2) if gm["median_dt_s"] is not None else None,
@@ -750,7 +789,8 @@ def assess(feats: dict) -> dict:
                 ct = recorded.get(v)
                 if ct is None:
                     continue
-                d2, g2, m2 = clock(ct[:cams[v]["n"]], f"native_camera_{v}", v)
+                d2, g2, m2 = clock(ct[:cams[v]["n"]], f"native_camera_{v}", v,
+                                   float(raw_anchor[0]) if len(raw_anchor) else None)
                 dup.extend(d2)
                 nev.extend(g2)
                 nm[v] = m2
@@ -824,6 +864,7 @@ def assess(feats: dict) -> dict:
         if not movers:
             return None
         s_raw = np.asarray(ep["state"], dtype=np.float64)
+        w, span = me.arm_width(ep), me.joint_span(ep)
         for g in movers:
             o = 7 * g
             if kind == "ee_pose":
@@ -834,9 +875,12 @@ def assess(feats: dict) -> dict:
                     return (f"the recorded {names[g]} pose moves {path * 100:.0f} cm and turns "
                             f"{np.degrees(turn):.0f} deg")
             elif kind == "joints":
-                jt = float(np.nansum(np.abs(np.diff(s_raw[a:b + 1, o:o + 6], axis=0))))
-                if jt >= 0.1:
-                    return f"the recorded {names[g]} arm joints move {np.degrees(jt):.0f} deg in total"
+                jt = float(np.nansum(np.abs(np.diff(s_raw[a:b + 1, w * g:w * g + w - 1], axis=0))))
+                # 0.1 rad, or the same share of LeRobot's motor range for joints recorded in it (ms.joint_threshold)
+                if jt >= ms.joint_threshold(np.degrees(0.1), span):
+                    return (f"the recorded {names[g]} arm joints move {np.degrees(jt):.0f} deg in total" if span is None
+                            else f"the recorded {names[g]} arm joints move {100 * jt / span:.0f}% of their range in "
+                                 "total")
         return ""
 
     for v, c in cams.items():
@@ -867,7 +911,11 @@ def assess(feats: dict) -> dict:
             means, stds, pair = c["means"], c["stds"], c["pair"]
             ok = np.isfinite(means)
             pok = np.isfinite(pair)
+            sensor_why = sensor_picture(ctx, v)
             for check in PIXEL_CHECKS:
+                if sensor_why and check in PIXEL_CHECKS[:2]:
+                    pixel_limited[check].append(f"camera {v} is {sensor_why}, so its brightness is not judged")
+                    continue
                 seen, expected = (int(ok.sum()), n) if check in PIXEL_CHECKS[:2] else (int(pok.sum()), max(n - 1, 0))
                 if seen < expected or not seen:
                     pixel_limited[check].append(f"camera {v}: {seen} of {expected} usable "
@@ -877,7 +925,7 @@ def assess(feats: dict) -> dict:
                 pixel_observed[check] += seen > 0
             if v in comparison_cameras and int(pok.sum()) < max(n - 1, 0):
                 motion_limited.append(f"camera {v}: {int(pok.sum())} of {max(n - 1, 0)} usable frame pairs")
-            if ok.any():
+            if ok.any() and not sensor_why:
                 black = ok & (means < extra["black_mean"])
                 white = ok & (means > extra["white_mean"])
                 frac = float((black | white)[ok].mean())

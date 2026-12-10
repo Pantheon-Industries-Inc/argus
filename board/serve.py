@@ -1,6 +1,6 @@
 """The board: every episode's cameras synced to its annotation, with the dataset's issue profile and filters.
 
-    python -m board serve --board BOARD --clips CLIPS [--port 8896] [--title "Data Dashboard"] [--header FILE]
+    python -m board serve --board BOARD --clips CLIPS [--port 8896] [--title "Argus by Pantheon"] [--header FILE]
 
 One Python file, no framework: a threaded HTTP server and a single page (INDEX_HTML below). It reads the
 episode files in BOARD/qa (board/build.py writes them) and plays the per-episode clips in CLIPS
@@ -75,7 +75,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 
 from label import remote_video
-from board.clips import DEPTH, clip_path    # one rule for where a camera's clip is, for the writer and this server
+from board.clips import AUDIO, DEPTH, audio_clip, audio_clips, clip_path    # one rule for where a camera's clip is, for the writer and this server
 from board.families import Families
 from board.label_projection import open_at_cut, shown_tasks, tasks_format, verdict_or_tasks
 from board.public_export import project as public_json
@@ -1378,7 +1378,7 @@ def _encode_and_publish(key, out, name, cams, probes, t0, t1, client=None):
 
 
 PORT = 8896
-PAGE_TITLE = "Data Dashboard"
+PAGE_TITLE = "Argus by Pantheon"
 DICTIONARY_JOB = None                # local editing requires an explicit upload root
 HERE = Path.cwd().resolve()           # the episode files (set by main from --board)
 MP4_DIR = HERE / "clips"              # the clips (set by main from --clips)
@@ -1417,6 +1417,14 @@ def board_name(board: Path) -> str:
         return str(json.loads((board / "manifest.json").read_text()).get("board") or "")
     except (OSError, ValueError, AttributeError):
         return ""
+
+
+def dataset_count(board: Path) -> int | None:
+    """How many datasets the board's manifest lists, or None when it lists none."""
+    try:
+        return len(json.loads((board / "manifest.json").read_text()).get("datasets") or []) or None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def labels_license(board: Path) -> dict | None:
@@ -1847,6 +1855,8 @@ def render_index(title: str, board: dict, name: str = "", header: str | None = N
     pose drawings, sensors files or hand keypoint downloads to ask for, and "models" ({model id: name}) shows a model
     under a site's own name in place of its name in configs/models.json. "model_attribution": false uses an owner's
     assessment copy and hides model comparison and call metadata; the default keeps internal attribution.
+    "datasets": the number of datasets on the board, when known: a board of one draws without the strip of dataset
+    tabs from its first paint, instead of removing it once the episode list arrives.
     `header` is a site's own header, for a board
     served as part of a site: its markup takes the place of the page's title bar and its <style> blocks go into the
     page's head (a header of another height sets --header-h, which the page's sticky offsets read)."""
@@ -1866,6 +1876,8 @@ def render_index(title: str, board: dict, name: str = "", header: str | None = N
         page = page.replace(PAGE_HEAD, markup, 1).replace("</head>", styles + "\n</head>", 1)
     elif name.strip().casefold() == title.strip().casefold():
         name = ""
+    if board.get("datasets") == 1:
+        page = page.replace("<body>", '<body class="single-dataset">', 1)
     return (page.replace("__PAGE_TITLE__", html.escape(title)).replace("__BOARD_NAME__", html.escape(name))
             .replace("__BOARD_CONFIG__", _js(cfg)).replace("__TAG_NAMES__", _js(load_tag_names()))
             .replace("__FAMILIES__", _js({**FAMILIES.catalog(), **capture_catalog()})))
@@ -2276,7 +2288,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "grids": (HERE.parent / "grids").is_dir(),
                    "footage": FFMPEG is not None, "dictionary_url": "api/dictionary",
                    "keypoints": (KEYPOINTS_DIR / "index.json").is_file(), "labels_license": labels_license(HERE.parent),
-                   "targets": targets(HERE.parent)}
+                   "targets": targets(HERE.parent), "datasets": dataset_count(HERE.parent)}
             self._send(200, render_index(PAGE_TITLE, cfg, BOARD_NAME, HEADER), "text/html; charset=utf-8")
             return
         if parsed.path == '/api/dictionary':
@@ -2426,6 +2438,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if (q.get("download") or [""])[0] == "1" \
                 else None
             self._send_file(mp4, "video/mp4", name, validate=name is None)
+            return
+        if parsed.path == "/api/audio":
+            # one microphone's sound on the board clock (board/clips.py cut_audio), played by the page's sound switch;
+            # download=1 saves it as a file of its own
+            q = urllib.parse.parse_qs(parsed.query)
+            eid, mic = (q.get("id") or [""])[0], (q.get("mic") or [""])[0]
+            m4a = audio_clip(MP4_DIR, eid, mic)
+            if not eid or not mic or "/" in mic or not _under(MP4_DIR / AUDIO, m4a) or not m4a.is_file():
+                self._send(404, {"error": "no sound for this episode"})
+                return
+            name = f"{eid}_{mic}.m4a" if (q.get("download") or [""])[0] == "1" else None
+            self._send_file(m4a, "audio/mp4", name, validate=name is None)
             return
         if parsed.path == "/api/footage":
             # the episode's cameras in one video (footage), whole or from t0 to t1 s; prepare=1 makes it and answers

@@ -77,7 +77,8 @@ PREPARED_CONTEXT = PREPARED_CONTEXT | {'represented_source_members', 'annotation
 def reader_projection_identity(ctx):
     """Hash the reader values this episode exposes to inspection requests."""
     from board.public_export import reader_context_field, reader_annotation_projection
-    projected = {name: reader_context_field(name, value) for name, value in ctx.items()}
+    from prepare.formats import recorded_context
+    projected = {name: reader_context_field(name, value) for name, value in recorded_context(ctx).items()}
     projected['uploader_annotation'] = reader_annotation_projection(
         ctx.get('uploader_annotation'), ctx.get('uploader_notes')) or ctx.get('uploader_annotation')
     return hashlib.sha256(packed(projected).encode()).hexdigest()
@@ -161,6 +162,22 @@ def clean(value):
     if isinstance(value, (list, tuple, np.ndarray)):
         return [clean(v) for v in value]
     return _public_source(value)
+
+
+def readings(value):
+    """Recorded sample values as clean() gives them, except that a float a float32 holds exactly is written at the
+    shortest decimal that reads back as that float32: a float32 reading of -0.0015339808 prints as -0.0015339808, not
+    its float64 expansion -0.0015339808305725455. Nothing is lost, since float32(printed) is the recorded value, and a
+    value no float32 holds (a float64 reading) is unchanged. Receipts and the plots checked against them both use it."""
+    def short(v):
+        if isinstance(v, float) and math.isfinite(v):
+            narrow = np.float32(v)
+            if float(narrow) == v:
+                return float(str(narrow))
+        return v
+    def walk(v):
+        return [walk(x) for x in v] if isinstance(v, list) else short(v)
+    return walk(clean(value))
 
 
 def packed(value):
@@ -652,11 +669,16 @@ class Access:
     def refresh(self):
         self.fields = {}
         ctx = self.ep['context']
+        from prepare.formats import absent_columns, recorded_context
         for kind in ('state', 'action'):
             a = self.ep.get(kind)
             if a is not None and a.size:
                 name = native_field_name(ctx, kind, kind)
-                proof = ctx.get('state_contract') or {}
+                # the arm as recorded: a five-joint arm's held joint is no column the model can read
+                held = absent_columns(ctx.get('state_contract'), kind)
+                if held and a.ndim == 2:
+                    a = np.delete(a, held, axis=1)
+                proof = recorded_context(ctx).get('state_contract') or {}
                 if kind == 'action':
                     proof = proof.get('action') or {}
                 from prepare.state_contract import action_semantics
@@ -712,7 +734,7 @@ class Access:
             self.fields[ident]['public']['available_modes'] = ['images', 'regions']
         from board.public_export import reader_context_field, reader_annotation_projection
         duplicate_annotation = reader_annotation_projection(ctx.get('uploader_annotation'), ctx.get('uploader_notes')) is not None
-        for name, value in ctx.items():
+        for name, value in recorded_context(ctx).items():
             if name in ('data_dictionary', 'mcap_field_inventory', 'table_field_inventory', 'represented_source_members'):
                 continue
             if name == 'uploader_annotation' and duplicate_annotation:
@@ -1257,10 +1279,10 @@ class Access:
         else:
             selected = field['value'].reshape(n, width)[np.ix_(rows, cols)]
         result.update(rows=rows.tolist(), total_rows_in_window=total, sampled=len(rows) < total,
-                      columns=cols, omitted_columns=width - len(cols), values=clean(selected),
+                      columns=cols, omitted_columns=width - len(cols), values=readings(selected),
                       operation='stored components, without averaging')
         if present is not None:
-            result['values'] = [clean(value) if valid else [None] * len(cols)
+            result['values'] = [readings(value) if valid else [None] * len(cols)
                                 for value, valid in zip(selected, present)]
             result['source_present'] = clean(present)
             result['native_dtype'] = str(header(field['path'], field['key'])[2])
@@ -1273,7 +1295,7 @@ class Access:
             exact = array_rows(field['raw_path'], field['raw_key'], rows[keep], cols)
             result['values'] = [None] * len(rows)
             for i, row in enumerate(rows):
-                result['values'][i] = clean(exact[keep.index(i)]) if i in keep else [None] * len(cols)
+                result['values'][i] = readings(exact[keep.index(i)]) if i in keep else [None] * len(cols)
             result['operation'] = 'stored components in the original prepared dtype; absent rows remain missing'
             result['native_dtype'] = str(header(field['raw_path'], field['raw_key'])[2])
         names = field['descriptor'].get('names') or []
@@ -1646,14 +1668,14 @@ class Access:
                        else (count - 1) * width + column + 1) if count else 0
                 if offset + end * dtype.itemsize > MAX_SCAN_BYTES:
                     return None
-                values = clean(array_rows(field['raw_path'], field['raw_key'], np.arange(count), [column])[:, 0])
+                values = readings(array_rows(field['raw_path'], field['raw_key'], np.arange(count), [column])[:, 0])
                 values.extend([None] * (n - count))
             else:
                 width = math.prod(source.shape[1:]) or 1
                 if (source.dtype.kind not in 'biuf' or not 0 <= column < width
                         or n * width * source.dtype.itemsize > MAX_SCAN_BYTES):
                     return None
-                values = clean(np.asarray(source[:n]).reshape(n, width)[:, column])
+                values = readings(np.asarray(source[:n]).reshape(n, width)[:, column])
             position = receipt['columns'].index(column)
             rows = receipt['rows']
             if (len(rows) != len(receipt['times_s']) or len(rows) != len(receipt['values'])
@@ -2020,6 +2042,23 @@ def final_content(content, image_bytes, access, doc, extra, *, image_limit, imag
             '\n'.join(part['text'] for part in addition if part.get('type') == 'text'))
 
 
+CACHE_BREAKPOINT = {'type': 'ephemeral'}
+
+
+def selection_request(access, base_content, extra):
+    """One selection round's content parts. The provider caches a prompt only up to a cache breakpoint, and before
+    this every round began with the episode's own context, so no selection prompt was ever read from the cache (0
+    cached tokens over 148 calls). The fixed SELECTION instructions now come first with a breakpoint, so every episode
+    after the first reads them from the cache. The episode's context, frames and field inventory follow, and the
+    inventory carries a second breakpoint: round 2 repeats round 1's content and appends what round 1 inspected
+    (extra), so it reads all of round 1 from the cache instead of paying for it again. harness.call_model keeps the
+    breakpoints for OpenRouter and drops them for a direct OpenAI call, which caches a repeated prefix itself."""
+    return ([{'type': 'text', 'text': SELECTION, 'cache_control': CACHE_BREAKPOINT}]
+            + access.selection_content(base_content)
+            + [{'type': 'text', 'text': 'FIELD INVENTORY\n' + packed(access.page()), 'cache_control': CACHE_BREAKPOINT}]
+            + extra)
+
+
 def discover(access, base_content, call, cache_path, *, rounds=2, reserve_cost=0.0,
              reserve_dispatch=None, settle_dispatch=None, force_refresh=False,
              image_limit=500, image_bytes_limit=16_000_000, refresh_id=None, ledger_managed=False):
@@ -2089,7 +2128,7 @@ def discover(access, base_content, call, cache_path, *, rounds=2, reserve_cost=0
         doc['limitations'].append(INSPECTION_OFF)
     # Large inventories remain accessible through metadata inspection; do not silently drop their descriptors.
     for index in range(min(rounds, 2)):
-        content = access.selection_content(base_content) + [{'type': 'text', 'text': SELECTION + '\nFIELD INVENTORY\n' + packed(access.page())}] + extra
+        content = selection_request(access, base_content, extra)
         images = [part for part in content if part.get('type') == 'image_url']
         image_bytes = sum(len(base64.b64decode(p['image_url']['url'].split(',', 1)[1])) for p in images)
         if len(images) > image_limit or image_bytes > image_bytes_limit:

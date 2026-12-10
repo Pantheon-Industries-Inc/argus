@@ -11,7 +11,7 @@ class DispatchError(RuntimeError):
     completion) is unknown and keeps its reservation.
 
     client_timeout is True when our own client gave up: the connection carried no bytes for longer than any live
-    reply can be silent (label/harness.py SILENT_CONNECTION_LIMIT_S), so we closed it as dead. It is never the
+    reply can be silent (label/harness.py silent_connection_limit), so we closed it as dead. It is never the
     provider's failure, and the run record names it apart from one."""
 
     def __init__(self, message, *, http_status=None, verified_unpaid=False, rejection_code=None, stage=None,

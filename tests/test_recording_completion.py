@@ -262,3 +262,136 @@ def test_a_task_standing_in_for_the_instruction_keeps_its_own_outcome_beside_the
     # an own outcome that is no outcome word is set aside and named, as any other outcome is
     projected, dropped = project({**labels, 'tasks': [{**own, 'own_outcome': 'great'}]})
     assert 'own_outcome' not in projected['tasks'][0] and any(d['field'] == 'tasks.own_outcome' for d in dropped)
+
+
+# The real so101_audio reply (run 20261209-0315_smoke_307bb83, episode_000000): asked to "Pick up the cube", the arm
+# lifts it, carries it to the parts tray and releases it there. The reply judged the pickup success_then_undone, undone
+# by the release, beside a goal_alignment of "narrower", so the card read "success then undone" with the progress chart
+# falling to 0% while the assessment beside it said the run matched the goal and did more.
+SO101_REQUEST = {'annotation_policy': {'version': 1, 'rig': 'teleop_arms'}, 'label_schema': 'tasks',
+                 'given_prompt': 'Pick up the cube'}
+SO101_STEPS = [(0.0, 9.53, 'remain parked', None, 'idle', 0.0),
+               (9.53, 12.53, 'reach toward the cube and open the jaws', 'red cube', 'advancing', 0.12),
+               (12.53, 13.5, 'descend with jaws astride the cube', 'red cube', 'advancing', 0.25),
+               (13.5, 14.03, 'close on opposite faces', 'red cube', 'advancing', 0.55),
+               (14.03, 14.8, 'lift the cube off the table', 'red cube', 'advancing', 1.0),
+               (14.8, 15.53, 'carry the cube across to the tray', 'red cube', 'advancing', 1.0),
+               (15.53, 15.8, 'position the held cube over the opening', 'red cube', 'advancing', 1.0),
+               (15.8, 16.3, 'open the jaws and let the cube land', 'red cube', 'advancing', 0.0),
+               (16.3, 17.03, 'close the empty jaws', None, 'advancing', 0.0),
+               (17.03, 19.97, 'withdraw and settle near the starting pose', None, 'advancing', 0.0)]
+SO101_REPLY = {
+    'task_summary': 'The arm picks up the red cube from the table and releases it into the parts tray.',
+    'timeline': [{'start_s': a, 'end_s': b, 'arm': 'right', 'action': act, 'object': obj, 'contribution': c,
+                  'progress': p} for a, b, act, obj, c, p in SO101_STEPS],
+    'completion': {'task_completed': 'success_then_undone',
+                   'success_predicate': 'The gripper holds the cube lifted clear of its support.',
+                   'completed_at_s': None, 'goal_reached_at_s': 15.53, 'undone_at_s': 16.0,
+                   'undone_by': 'The gripper intentionally opens over the tray and deposits the cube.',
+                   'reason': 'Pickup succeeds, but the arm finishes empty after the additional placement.'},
+    'goal_alignment': {'matches_given': True, 'relation': 'narrower',
+                       'note': 'The robot picks up the cube as asked, then carries it to the tray and releases it.'},
+    'tasks': [{'start_s': 9.53, 'end_s': 19.97, 'task': 'Pick up the red cube and deposit it in the green parts tray.',
+               'objects': ['red cube', 'parts tray'], 'judged_against': 'instruction', 'subtask': None,
+               'success_predicate': 'The gripper holds the cube clear of the tabletop.',
+               'outcome': 'success_then_undone', 'completed_at_s': None, 'goal_reached_at_s': 15.53,
+               'undone_at_s': 16.0, 'undone_by': 'Intentional release into the tray.', 'own_success_predicate': None,
+               'own_outcome': None, 'note': 'The pickup is clear; the additional deposit ends the held state.'}],
+    'key_events': [{'t_s': 14.03, 'label': 'Jaws grip the cube on the tabletop', 'kind': 'grasp', 'outcome': 'success'},
+                   {'t_s': 15.53, 'label': 'Cube is visibly lifted and held above the tray', 'kind': 'pickup',
+                    'outcome': 'success'},
+                   {'t_s': 16.3, 'label': 'Released cube rests inside the parts tray', 'kind': 'subgoal_complete',
+                    'outcome': 'success'}],
+    'state_changes': [{'t_s': 9.53, 'object': 'red cube', 'from': 'inside the parts tray',
+                       'to': 'standing on the open tabletop'},
+                      {'t_s': 15.53, 'object': 'red cube', 'from': 'supported by the tabletop',
+                       'to': 'held aloft between the jaws'},
+                      {'t_s': 16.3, 'object': 'red cube', 'from': 'held above the tray',
+                       'to': 'loose inside the tray beside the black component'}],
+    'operator_mistakes': []}
+
+
+def _so101_board(reply):
+    """The reply as the board shows it, and the progress chart's level at the goal frame and at the end, read by the
+    page's own progressPoints and progressAt (board/index.html)."""
+    import json
+    import shutil
+    import subprocess
+    from board import to_board
+    from label import harness
+    labels, ok = harness.read_reply(json.dumps(reply), SO101_REQUEST)
+    assert ok, labels.get('_incomplete')
+    d = to_board.convert({'episode_dir': 'episode_000000', 'parse_ok': True, 'labels': labels, 'label_schema': 'tasks',
+                          'given_prompt': SO101_REQUEST['given_prompt']}, 'so101_audio')
+    c = d['completion']
+    goal = {'completedAt': c['completed_at_s'], 'reachedAt': c['goal_reached_at_s'], 'undoneAt': c['undone_at_s']}
+    here = Path(__file__).resolve().parent
+    js = ("const {piece} = require(%s)(%s);"
+          "const f = new Function(piece('progressPoints') + piece('progressAt') + 'return {progressPoints, progressAt};')();"
+          "const [ev, dur, goal] = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+          "const pts = f.progressPoints(ev, dur, goal);"
+          "console.log(JSON.stringify([f.progressAt(pts, 15.53), f.progressAt(pts, dur)]));"
+          % (json.dumps(str(here / 'page_functions.js')), json.dumps(str(here.parent / 'board' / 'index.html'))))
+    r = subprocess.run([shutil.which('node'), '-e', js], input=json.dumps([d['event_labels'], 19.97, goal]),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return labels, d, json.loads(r.stdout)
+
+
+def test_a_goal_built_on_by_a_larger_task_reads_as_success_with_progress_held_at_the_goal():
+    """so101_audio episode_000000: lifting the cube is the asked goal, and carrying it to the tray and releasing it is
+    the larger work it was lifted for, not an undo. The completion, the task beside it and the chart read success, the
+    chart holding 100% from the goal frame at 15.53s to the end, as goal_alignment "narrower" already said."""
+    labels, d, (at_goal, at_end) = _so101_board(SO101_REPLY)
+    c = labels['completion']
+    assert (c['task_completed'], c['completed_at_s'], c['goal_reached_at_s']) == ('success', 15.53, 15.53)
+    assert c['undone_at_s'] is None and c['undone_by'] is None and c['basis'] == 'instruction'
+    assert 'deposits the cube' in c['reason']
+    assert labels['tasks'][0]['outcome'] == 'success' and labels['tasks'][0]['completed_at_s'] == 15.53
+    assert d['completion']['task_completed'] == 'success' and verdict_or_tasks(d) == ('success', [])
+    assert at_goal == 1 and at_end == 1
+    # the outcome score is a success's, not the 7.0 cap of a goal undone
+    assert scores.score_board({'r.json': d})['r.json']['outcome'] == 10.0
+    # read again (a saved record checked on resume) it stays as it is
+    assert derive_completion(labels, rig='teleop_arms', instruction=True) == labels
+    # the run's saved reply, its completion derived before this rule, reads the same on the board
+    from board import to_board
+    saved = {**SO101_REPLY, 'completion': {**SO101_REPLY['completion'], 'basis': 'instruction'}}
+    shown = to_board.convert({'episode_dir': 'episode_000000', 'parse_ok': True, 'labels': saved,
+                              'label_schema': 'tasks', 'given_prompt': SO101_REQUEST['given_prompt']}, 'so101_audio')
+    assert shown['completion'] == d['completion'] and shown['tasks'] == d['tasks']
+
+
+def _undone(**changes):
+    reply = copy.deepcopy(SO101_REPLY)
+    for key, value in changes.items():
+        reply[key] = value
+    return reply
+
+
+def test_a_goal_truly_undone_still_reads_success_then_undone():
+    """The same pickup, each time with a later step that reverses it, even where the reply still calls the relation
+    narrower: the completion stays success_then_undone and the chart ends under 100%."""
+    put_back = _undone(
+        state_changes=[*SO101_REPLY['state_changes'][:2],
+                       {'t_s': 16.3, 'object': 'red cube', 'from': 'held above the table',
+                        'to': 'back on the tabletop where it started'}],
+        key_events=[*SO101_REPLY['key_events'][:2],
+                    {'t_s': 16.3, 'label': 'Released cube rests on the tabletop again', 'kind': 'place',
+                     'outcome': 'success'}])
+    dropped = _undone(
+        key_events=[*SO101_REPLY['key_events'][:2],
+                    {'t_s': 16.0, 'label': 'Cube slips out of the jaws', 'kind': 'drop', 'outcome': 'failure'}],
+        timeline=[*SO101_REPLY['timeline'][:7], {**SO101_REPLY['timeline'][7], 'contribution': 'wasteful'},
+                  *SO101_REPLY['timeline'][8:]])
+    # a scene reset for the next attempt: the second attempt is its own task judged against the instruction
+    reset = _undone(tasks=[{**SO101_REPLY['tasks'][0], 'end_s': 15.9},
+                           {**SO101_REPLY['tasks'][0], 'start_s': 16.0, 'outcome': 'unclear', 'goal_reached_at_s': None,
+                            'undone_at_s': None, 'undone_by': None}])
+    aligned = _undone(goal_alignment={**SO101_REPLY['goal_alignment'], 'relation': 'aligned'})
+    for name, reply in (('put back', put_back), ('dropped', dropped), ('reset', reset), ('aligned', aligned)):
+        labels, d, (at_goal, at_end) = _so101_board(reply)
+        assert labels['completion']['task_completed'] == 'success_then_undone', name
+        assert labels['completion']['undone_at_s'] == 16.0, name
+        assert d['completion']['task_completed'] == 'success_then_undone', name
+        assert at_goal == 1 and at_end < 1, name

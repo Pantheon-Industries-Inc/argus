@@ -103,6 +103,113 @@ def goal_outcome_word(goal_outcome) -> str | None:
     return word if word in OUTCOMES else None
 
 
+def _seconds(x):
+    try:
+        v = float(x) if isinstance(x, (int, float, str)) and not isinstance(x, bool) else None
+    except ValueError:
+        return None
+    return v if v is not None and math.isfinite(v) else None
+
+
+# words that say how or where an object sits rather than which place it is, so two places compare by their nouns
+_PLACE_FILLER = frozenset('the and its into onto with from between beside inside within above below over under near '
+                          'top open held loose standing resting lying sitting supported back again original start '
+                          'started starting position place spot where was still now its own same jaws gripper aloft '
+                          'clear'.split())
+
+
+def _place_words(text) -> set:
+    return {w for w in re.findall(r'[a-z]+', str(text or '').lower()) if len(w) >= 3 and w not in _PLACE_FILLER}
+
+
+def _returned_to_start(labels: dict, goal_s: float) -> bool:
+    """Whether an object the work changed after the goal ends where it was before the change that reached the goal,
+    read from state_changes: the goal was reversed (the cube set back on the table it was lifted from), not built on.
+    Places compare by their nouns, so a near miss of wording errs toward keeping the goal undone."""
+    rows = [(t, str(s.get('object') or '').strip().lower(), s) for s in labels.get('state_changes') or []
+            if isinstance(s, dict) for t in [_seconds(s.get('t_s'))] if t is not None]
+    for obj in {o for t, o, _ in rows if t > goal_s + 1e-6 and o}:
+        own = sorted(((t, s) for t, o, s in rows if o == obj), key=lambda r: r[0])
+        before = [s for t, s in own if t <= goal_s + 1e-6]
+        if before and _place_words(before[-1].get('from')) & _place_words(own[-1][1].get('to')):
+            return True
+    return False
+
+
+def builds_on_goal(labels: dict, verdict: dict, *, start_s=None) -> bool:
+    """Whether a goal judged success_then_undone against the instruction was in fact built on, not undone: the
+    instruction names a stage of what the operator set out to do ("pick up the cube", then carry it to the tray and
+    release it), so its transient end state (the cube held) ends because the larger work goes on, not because anything
+    reverses it. All of these must hold, each from the reply's own fields:
+    - goal_alignment says the footage shows the given goal and meaningfully more (relation narrower, matches_given);
+    - no repeat of the asked work (a task judged against the instruction or a timed step) starts between the goal and
+      the undo, so a scene reset for the next attempt still undoes it;
+    - the step under way when the goal ends advances the operator's aim, and no failed key event or goal_undone mistake
+      follows the goal, so a knock or a drop still undoes it;
+    - no object the later work moved ends where it was before the goal (_returned_to_start), so setting the cube back
+      where it was lifted from still undoes it.
+    start_s, for a task, is where its span starts: a step before it is another task's."""
+    if not isinstance(verdict, dict):
+        return False
+    word = verdict.get('task_completed', verdict.get('outcome'))
+    if str(word or '').strip().lower() != 'success_then_undone':
+        return False
+    g, u = _seconds(verdict.get('goal_reached_at_s')), _seconds(verdict.get('undone_at_s'))
+    alignment = labels.get('goal_alignment') if isinstance(labels.get('goal_alignment'), dict) else {}
+    if (g is None or u is None or u <= g or alignment.get('matches_given') is not True
+            or str(alignment.get('relation') or '').strip().lower() != 'narrower'):
+        return False
+    for task in labels.get('tasks') or []:
+        s = _seconds(task.get('start_s')) if isinstance(task, dict) else None
+        if s is not None and g < s <= u + 1e-6 and str(task.get('judged_against') or '').strip().lower() in (
+                'instruction', 'subtask'):
+            return False
+    steps = [(a, row) for row in labels.get('timeline') or labels.get('event_labels') or [] if isinstance(row, dict)
+             for a in [_seconds(row.get('start_s', row.get('t_s')))]
+             if a is not None and a <= u + 1e-6 and (start_s is None or a >= start_s - 1e-6)]
+    if not steps or str(max(steps, key=lambda r: r[0])[1].get('contribution') or '').strip().lower() != 'advancing':
+        return False
+    if any(str(k.get('outcome') or '').strip().lower() == 'failure' and (_seconds(k.get('t_s')) or -1) > g
+           for k in labels.get('key_events') or [] if isinstance(k, dict)):
+        return False
+    if any(str(m.get('category') or '').strip().lower().replace('-', '_') == 'goal_undone'
+           for m in labels.get('operator_mistakes') or [] if isinstance(m, dict)):
+        return False
+    return not _returned_to_start(labels, g)
+
+
+def _held_success(verdict: dict, outcome_key: str, reason_key: str) -> dict:
+    """verdict as the success it is: completed where the goal was reached, with nothing undone, and the reply's undo
+    kept in its reason."""
+    g = _seconds(verdict.get('goal_reached_at_s'))
+    later = str(verdict.get('undone_by') or 'the later work').strip().rstrip('.')
+    later = later[:1].lower() + later[1:]
+    return {**verdict, outcome_key: 'success', 'completed_at_s': verdict.get('goal_reached_at_s'), 'undone_at_s': None,
+            'undone_by': None,
+            reason_key: f'The goal is reached at {g:g}s and the work goes on to a larger task built on it ({later}); '
+                        'that completes the work rather than undoing the goal.'}
+
+
+def hold_built_on_goal(labels: dict) -> dict:
+    """labels with a goal the instruction names as a stage of the operator's larger work (pick up the cube, then put it
+    in the tray) read as reached, not undone, when that work goes on (builds_on_goal): the completion against the
+    instruction and each task judged against it read success, so the progress chart holds 100% from the goal frame, as
+    goal_alignment's "narrower" already says. derive_completion applies it to a new reply, and the board
+    (board/to_board.py typed) to a reply saved before it. Any other labels are returned as they are."""
+    # a head-camera clip's completion against its goal (progress_scope) keeps its own reading
+    if not isinstance(labels, dict) or not isinstance(labels.get('completion'), dict) or \
+            labels['completion'].get('basis') != 'instruction' or labels.get('progress_scope'):
+        return labels
+    out = dict(labels)
+    if builds_on_goal(out, out['completion']):
+        out['completion'] = _held_success(out['completion'], 'task_completed', 'reason')
+    if isinstance(out.get('tasks'), list):
+        out['tasks'] = [_held_success(t, 'outcome', 'note')
+                        if isinstance(t, dict) and str(t.get('judged_against') or '').strip().lower() == 'instruction'
+                        and builds_on_goal(out, t, start_s=_seconds(t.get('start_s'))) else t for t in out['tasks']]
+    return out
+
+
 def derive_completion(labels: dict, *, rig: str, instruction: bool, task_prompts: int = 0) -> dict:
     """labels with the recording's completion as the LABEL_SCHEMA format reads it, by what the request gave. A robot
     request with an instruction asks for the completion itself, judged against the instruction as the episode prompt
@@ -137,6 +244,7 @@ def derive_completion(labels: dict, *, rig: str, instruction: bool, task_prompts
     if rig != 'ego_head' and instruction:
         if isinstance(out.get('completion'), dict):
             out['completion'] = {**out['completion'], 'basis': 'instruction'}
+            out = hold_built_on_goal(out)
         # the completion is the reply's outcome; the tasks asked beside it, missing or without an outcome, are named
         # as schema issues and never make the reply unfinished (label/completeness.py)
         tasks = out.get('tasks')

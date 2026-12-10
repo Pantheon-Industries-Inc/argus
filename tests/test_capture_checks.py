@@ -566,3 +566,42 @@ def test_complete_capture_failure_fails_cli_and_retries_after_input_repair(tmp_p
     assert cq.main() == 0
     assert not cq.needs_check(json.loads((ep / 'context.json').read_text()))
     assert capsys.readouterr().out.count('episodes to check: 1') == 2
+
+
+def _dark_left(cameras: dict):
+    """The two-camera episode with a left camera that is black or near uniform on 60% of its frames, as a fingertip
+    tactile pad's image is whenever nothing touches it, and the camera entries the recording names."""
+    f = _two_cameras(False)
+    T = f["T"]
+    dark = np.arange(T) < int(0.6 * T)
+    f["cams"]["left"]["means"] = np.where(dark, 2.0, 120.0)
+    f["cams"]["left"]["stds"] = np.where(dark, 1.0, 40.0)
+    f["ep"]["context"]["cameras"] = cameras
+    return f
+
+
+def test_a_dark_tactile_or_depth_image_is_not_an_exposure_defect_and_a_dark_camera_still_is():
+    """A tactile pad's own image (named for its sensor, or classed tactile by the field dictionary, as a fingertip
+    image was on a staging job) and a declared depth image are dark or uniform by nature, so the exposure and contrast
+    checks leave them out and say why. The same dark pictures on an ordinary wrist camera are still a defect."""
+    for cams in ({"left": {"key": "observation.images.left_gelsight", "name": "left_gelsight"}},
+                 {"left": {"key": "observation.images.left_depth", "name": "left", "role": "depth_image"}}):
+        cams = {**cams, "right": {"key": "observation.images.right_wrist", "name": "right_wrist"}}
+        R = cq.assess(_dark_left(cams))["checks"]
+        for c in ("video_extreme_exposure", "video_low_contrast"):
+            assert R[c]["status"] == "clear", (cams, c, R[c])
+            assert "camera left is a" in (R[c].get("why") or "") and "not judged" in R[c]["why"], (c, R[c])
+    R = cq.assess(_dark_left({"left": {"key": "observation.images.left_wrist", "name": "left_wrist"},
+                              "right": {"key": "observation.images.right_wrist", "name": "right_wrist"}}))["checks"]
+    assert R["video_extreme_exposure"]["status"] == "fired", R["video_extreme_exposure"]
+    assert R["video_extreme_exposure"]["events"][0]["camera"] == "left"
+    assert R["video_low_contrast"]["status"] == "fired", R["video_low_contrast"]
+
+
+def test_every_camera_a_sensor_image_leaves_exposure_not_assessed():
+    """With only tactile images there is no scene camera to judge, so exposure is not assessed rather than clear."""
+    f = _dark_left({"left": {"key": "observation.images.left_gelsight", "name": "left_gelsight"},
+                    "right": {"key": "observation.images.right_digit", "name": "right_digit"}})
+    R = cq.assess(f)["checks"]
+    for c in ("video_extreme_exposure", "video_low_contrast"):
+        assert R[c]["status"] == "not_assessed" and "camera right is a tactile" in R[c]["why"], (c, R[c])

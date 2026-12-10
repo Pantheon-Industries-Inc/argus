@@ -50,7 +50,7 @@ Subcommands (all resumable):
 
 Every subcommand needs ffmpeg and ffprobe. Goal frames are cut by board/serve.py's extract_frame, so
 BOARD_FFMPEG_CONCURRENCY (default 4) also bounds how many are cut at once. OUT (--out) defaults to BOARD/static.
-The page's header shows --title (default "Data Dashboard") and the board's name from BOARD/manifest.json, or the site
+The page's header shows --title (default "Argus by Pantheon") and the board's name from BOARD/manifest.json, or the site
 header in --header. Test a build with any static server that answers byte ranges, e.g.
 `npx http-server BOARD/static -p 8991`, then open http://localhost:8991/<build_id>/.
 board/publish.sh uploads a build with rclone (to an S3-compatible bucket, for example).
@@ -85,7 +85,7 @@ from label.atomic import temporary_path, write_atomic, write_bytes_atomic
 from prepare import tools
 
 HERE_DIR = Path(__file__).resolve().parent
-TITLE = "Data Dashboard"
+TITLE = "Argus by Pantheon"
 
 FFMPEG = sa.FFMPEG
 FFPROBE = tools.ffprobe_or_none()     # the one ffprobe every caller runs (prepare/tools.py)
@@ -278,6 +278,11 @@ def plan(qa: Path, clips: Path, compare: Path | None = None, dictionary_job: Pat
             for view, source in sa.depth_clips(clips, eid).items():
                 key = f'depth_{view}'
                 media[key] = {'src': source, 'rel': video_rel(eid, key, src_sig(source)), 'main': view == cams[0]}
+            # each microphone's sound (board/clips.py audio_clip), copied as it is: the page's sound switch plays it
+            for mic, source in sa.audio_clips(clips, eid).items():
+                key = f'audio_{mic}'
+                media[key] = {'src': source, 'rel': video_rel(eid, key, src_sig(source))[:-len('.mp4')] + '.m4a',
+                              'main': False, 'audio': True}
             main = cams[0]
             msrc = clip_path(clips, eid, main)
             times = goal_times(d)
@@ -319,6 +324,16 @@ def probe(p: Path) -> dict:
             "v_bps": int(v.get("bit_rate") or 0),
             "bytes": int(fmt.get("size") or p.stat().st_size),
             "audio": any(s.get("codec_type") == "audio" for s in j.get("streams", []))}
+
+
+def copy_audio(src: Path, dst: Path) -> dict:
+    """A microphone's sound into the site as it is (board/clips.py already cut it as AAC in a faststart m4a), with
+    the record transcode writes for a video."""
+    t0 = time.time()
+    write_bytes_atomic(dst, src.read_bytes())
+    n = dst.stat().st_size
+    return {"src": str(src), "dst": str(dst), "mode": "copy", "dur": 0.0, "src_bytes": n, "out_bytes": n,
+            "secs": time.time() - t0, "warn": []}
 
 
 def transcode(src: Path, dst: Path, threads: int, main: bool = True) -> dict:
@@ -412,7 +427,8 @@ def cmd_measure(a):
     pairs = []   # (ds, key, rank, src, main)
     for e in eps:
         for key, m in e["media"].items():
-            pairs.append((e["ds"], key, e["rank"], m["src"], m["main"]))
+            if not m.get("audio"):      # sound is copied, never encoded, and costs no measure
+                pairs.append((e["ds"], key, e["rank"], m["src"], m["main"]))
     print(f"{len(eps)} episodes, {len(pairs)} clips shown by the page; probing...", flush=True)
     t0 = time.time()
     probes = {}
@@ -546,7 +562,8 @@ def cmd_media(a):
     def do_video(j):
         e, key, src, dst = j
         try:
-            r = transcode(src, dst, a.threads, e["media"][key]["main"])
+            r = (copy_audio(src, dst) if e["media"][key].get("audio") else
+                 transcode(src, dst, a.threads, e["media"][key]["main"]))
         except Exception as err:   # noqa: BLE001
             with lock:
                 done["fail"] += 1
@@ -846,7 +863,7 @@ def cmd_site(a):
            "hand_geometry": bool(hands_res and hands_res["files"] and hands_res["geometry_files"] == hands_res["files"]),
            "keypoints": bool(kp_res and kp_res["files"]), "sensors": bool(sn_res and sn_res["files"]),
            "labels_license": sa.labels_license(a.board), "targets": sa.targets(a.board),
-           "grids": grid_count > 0}
+           "grids": grid_count > 0, "datasets": len(by_ds) or None}
     name = sa.board_name(a.board)
     header = sa.read_header(getattr(a, "header", None))
     (stage / "index.html").write_text(sa.render_index(

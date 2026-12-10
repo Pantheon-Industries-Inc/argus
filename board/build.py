@@ -1433,6 +1433,14 @@ def folder_identity(ep_dir: Path) -> list:
     return out
 
 
+def has_context(ep_dir: Path, identity: list) -> bool:
+    """Whether the prepared episode folder holds context.json. Its identity (folder_identity) lists every file of the
+    folder, so a listed context.json needs no stat of its own: on a Modal Volume that stat was a round trip of about
+    18ms for each episode, in series, most of the build's time at 4,400 episodes. A folder whose identity lists none
+    (no folder, or a context.json that is not a regular file) is asked directly, as before."""
+    return any(x.rpartition("=")[0] == "context.json" for x in identity) or (Path(ep_dir) / "context.json").exists()
+
+
 def _without_targets(value):
     """The manifest, or an entry, without its targets: a target is drawn by the page and changes no board file."""
     if isinstance(value, dict):
@@ -1443,15 +1451,16 @@ def _without_targets(value):
 
 
 def episode_key(manifest: dict, entry: dict, fname: str, name: str, src, r, info: dict, ep_dir: Path,
-                addition_text: str | None = None) -> str:
+                addition_text: str | None = None, identity: list | None = None) -> str:
     """The key of everything a board file is made from (traced: the episode folder, the run's output and run.json,
     the manifest, the code and its file in BOARD/additions when it has one). Equal keys make equal files, so the last
-    build's file is used as it is."""
+    build's file is used as it is. identity: folder_identity(ep_dir), when the caller has already taken it."""
     import hashlib
     label = _content_text(src) if src is not None else json.dumps(r, sort_keys=True, default=str)
     parts = [code_identity(), json.dumps(_without_targets(manifest), sort_keys=True, default=str),
              json.dumps(_without_targets(entry), sort_keys=True, default=str), fname, name, str(src), label,
-             json.dumps(info, sort_keys=True, default=str), *folder_identity(ep_dir)]
+             json.dumps(info, sort_keys=True, default=str),
+             *(folder_identity(ep_dir) if identity is None else identity)]
     if addition_text is not None:
         parts.append("addition:" + addition_text)
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
@@ -1500,6 +1509,9 @@ def build(board: Path, cache: bool = True) -> dict:
         remove_tree(new)
     new.mkdir(parents=True)
     counts, built_entries, written = {}, [], []
+    # the files written to qa.new, which the build has just made empty: a name seen before is a second entry's, and
+    # only a name that matches one seen before but for case is asked of the folder (a case-insensitive disk)
+    seen, folded = set(), set()
     tags = review_tags(manifest, here)
     board_src = {}      # board file -> the run output its label came from
     episodes = {}       # board file -> its prepared episode folder
@@ -1514,8 +1526,10 @@ def build(board: Path, cache: bool = True) -> dict:
         for fname, (name, src, r, from_run) in sorted(labels.items()):
             info = infos.get(from_run) or infos.setdefault(from_run, json.loads((from_run / "run.json").read_text()))
             text, addition, unusable = additions.pop(fname, (None, None, None))
+            # the folder's identity, taken once, makes the key and says whether it holds context.json
+            identity = folder_identity(eps / name)
             key = episode_key(manifest, entry, fname, name, src, r, info, eps / name,
-                              None if text is None else text + (unusable or ""))
+                              None if text is None else text + (unusable or ""), identity=identity)
             d = cached_file(board / "qa", fname, key, last.get("qa") or {})
             if d is None:
                 d = guarded_episode_file(entry, manifest, fname, name, r, info, eps, addition)
@@ -1533,13 +1547,15 @@ def build(board: Path, cache: bool = True) -> dict:
             for c in d.get("addition_conflicts") or []:
                 added["conflicts"].append({"file": fname, **c})
             keys["qa"][fname] = key
-            if (eps / name / "context.json").exists():
+            if has_context(eps / name, identity):
                 episodes[fname] = eps / name
             dest = new / fname
-            if dest.exists():
+            if fname in seen or fname.casefold() in folded and dest.exists():
                 raise RuntimeError(f"{dest.name} comes from two manifest entries; a board holds one label per "
                                    "episode (file_prefix separates datasets whose episode names repeat)")
             write_atomic(dest, d, indent=None, serializer=dumps)
+            seen.add(fname)
+            folded.add(fname.casefold())
             written.append(fname)
             if src is not None:
                 board_src[fname] = src

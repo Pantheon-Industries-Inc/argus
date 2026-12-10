@@ -175,3 +175,53 @@ def test_the_run_wrapper_passes_75_on_and_says_why(tmp_path, monkeypatch, capsys
             'episodes_failed': 0, 'footage_hours': 0, 'usd_per_hour': None}
     assert run_mod.finish(tmp_path, info, ['true'], tmp_path, 'w') == 75
     assert 'CREDIT_EXHAUSTED:' in capsys.readouterr().err
+
+
+IN_FLIGHT_402 = {'error': {'code': 402, 'message': 'This request would exceed your available credits given your current '
+                                                   'in-flight requests. Retry after in-flight requests settle, or add credits.',
+                           'metadata': {'reason': 'in_flight_budget_exhausted',
+                                        'limit_source': 'openrouter_in_flight_budget'}}}
+WEIGHT_402 = {'error': {'code': 402, 'message': 'This request alone would exceed your available credits.',
+                        'metadata': {'reason': 'weight_exceeds_budget', 'limit_source': 'openrouter_credits'}}}
+
+
+def test_a_full_in_flight_budget_waits_and_sends_again_without_retiring_the_key(monkeypatch):
+    """OpenRouter refuses a request past the account's in-flight budget with 402 (in_flight_budget_exhausted), which
+    the harness read as a key out of credit: under many requests at once it retired every key and paused the job."""
+    sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, IN_FLIGHT_402, {'Retry-After': '5'}), OK)
+    assert harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)['choices']
+    assert len(sent) == 2 and len(slept) == 1 and 30 <= slept[0] <= 60
+
+
+def test_a_lasting_full_budget_stops_unpaid_and_leaves_the_key(monkeypatch):
+    sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, IN_FLIGHT_402))
+    with pytest.raises(harness.DispatchError) as raised:
+        harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)
+    assert len(sent) == harness.RATE_LIMIT_ATTEMPTS and not isinstance(raised.value, harness.KeyExhausted)
+    assert raised.value.verified_unpaid is True
+
+
+def test_a_request_larger_than_the_whole_budget_is_still_out_of_credit(monkeypatch):
+    sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, WEIGHT_402))
+    with pytest.raises(harness.KeyExhausted) as raised:
+        harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)
+    assert len(sent) == 1 and slept == [] and raised.value.out_of_credit
+
+
+def test_a_full_in_flight_budget_waits_at_the_flex_tier_too(monkeypatch):
+    from label import tier
+    tier.configure('flex', True)
+    try:
+        sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, IN_FLIGHT_402), OK)
+        assert harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)['choices']
+        assert len(sent) == 2 and len(slept) == 1 and 30 <= slept[0] <= 60
+    finally:
+        tier.configure(None, False)
+
+
+def test_the_in_flight_case_is_read_from_its_limit_source(monkeypatch):
+    """OpenRouter says to branch on metadata.limit_source; a body naming only it still takes the wait."""
+    only_source = {'error': {'code': 402, 'message': 'busy', 'metadata': {'limit_source': 'openrouter_in_flight_budget'}}}
+    sent, slept = replies(monkeypatch, lambda r: rejection(r, 402, only_source), OK)
+    assert harness.call_model_once(TEXT, SOL, 'low', 'sk-or-test', 10, 5)['choices']
+    assert len(sent) == 2 and len(slept) == 1

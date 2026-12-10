@@ -71,15 +71,18 @@ def test_no_family_has_its_readout_dropped_or_a_video_only_claim(landed):
 
 
 def test_a_bimanual_state_of_seven_joints_and_a_gripper_per_arm_is_shown_value_by_value(landed):
-    """observation.state [16] (two 7 DoF arms and their grippers) is no layout the checks read; its 16 names reach
-    the model, each value at every instant, and the reader's note and left out mask camera reach the board."""
+    """observation.state [16] (two 7 DoF arms and their grippers) is a layout the checks read, but the dataset
+    declares no unit and the readings do not settle one, so the checks stay off; its 16 names reach the model, each
+    value at every instant, and the reader's note, naming the missing unit, and left out mask camera reach the
+    board."""
     ctx, prompt, board = landed["lerobot_v21_bimanual_7dof"]
     assert ctx["state_kind"] == "none"
     assert ("observation.state (16 values (left_joint1, left_joint2, left_joint3, left_joint4, left_joint5, "
             "left_joint6, left_joint7, left_gripper, right_joint1") in prompt
     assert "    observation.state left_gripper: " in prompt
     assert "The signals whose names say joints or a state (observation.state, observation.leader_state)" in prompt
-    assert "16 values per frame" in board["reader_notes"]["state_note"]
+    note = board["reader_notes"]["state_note"]
+    assert "7 joints and then a gripper per arm" in note and "no unit is declared for the joint positions" in note
     assert any("cam_high_mask" in x for x in board["reader_notes"]["left_out"]["cameras"])
 
 
@@ -138,7 +141,7 @@ def test_mixed_mcap_native_clocks_keep_readings_on_explicit_recorder_log_axis(la
     assert ctx['source']['presentation_clock']['physical_synchronization_verified'] is False
     assert 'Transport delays and physical event synchronization are unverified' in prompt
     assert "RECORDED MOTION" not in prompt
-    assert 'six named joints and a gripper' in ctx['state_note']
+    assert '7 values per frame and names none of them' in ctx['state_note']
     assert board["reader_notes"]["state_note"] == ctx["state_note"]
     ep = landed.episodes["mcap_json_mobile_manip"]
     records = {r["topic"]: r for r in ctx["mcap_field_inventory"]}

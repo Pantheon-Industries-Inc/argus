@@ -111,8 +111,17 @@ def neighbour_lags(episode_index, task, lag):
     return d.index.map(med.to_dict()).tolist()
 
 
+def moving_speed(context: dict | None) -> float:
+    """MOVING_RAD_S in the episode's joint unit: radians per second, or the same share of LeRobot's -100 to 100 motor
+    range per second for joints recorded in it (label/state.py joint_threshold)."""
+    from label.state import joint_threshold
+    from prepare.formats import state_joint_span
+    span = state_joint_span(context or {})
+    return MOVING_RAD_S if span is None else joint_threshold(0.3, span) * 30
+
+
 def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0,
-                        max_lag_s: float = MAX_LAG_S) -> float | None:
+                        max_lag_s: float = MAX_LAG_S, moving: float = MOVING_RAD_S) -> float | None:
     """Median over the 12 arm joints of how many frames the follower (state) trails the leader
     (action), from the peak of the velocity cross-correlation with a parabolic sub-frame fit. Lags up to
     max_lag_s are searched, in this recording's frames at fps: the delay is a time, so at 120 fps it spans four
@@ -130,7 +139,7 @@ def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0
     if s.ndim != 2 or s.shape != a.shape or s.shape[1] <= max(JOINTS) or len(s) < 4 * max_lag:
         return None
     fault = np.zeros(len(s) - 1, dtype=bool)
-    r = _step_ratios(s, fps)
+    r = _step_ratios(s, fps, moving)
     if r is not None:
         fault[1:-1] = np.logical_or(*_faults(r))
     lags = []
@@ -158,7 +167,7 @@ def follower_lag_frames(state: np.ndarray, action: np.ndarray, fps: float = 30.0
     return round(float(np.median(lags)), 3) if lags else None
 
 
-def _step_ratios(state: np.ndarray, fps: float = 30.0) -> np.ndarray | None:
+def _step_ratios(state: np.ndarray, fps: float = 30.0, moving: float = MOVING_RAD_S) -> np.ndarray | None:
     """Each state step over the mean of its two neighbours (the 12 arm joints), NaN where those neighbours move less
     than MOVING_RAD_S or a reading is missing; None when the state has too few steps. Entry i is the step between
     frames i + 1 and i + 2."""
@@ -173,7 +182,7 @@ def _step_ratios(state: np.ndarray, fps: float = 30.0) -> np.ndarray | None:
     # moving is a speed, the same per second at any frame rate, so the step it takes per frame shrinks as the rate
     # rises. A step next to a missing or infinite reading has no length, so it is neither a skip nor a repeat
     with np.errstate(invalid="ignore", divide="ignore"):
-        ok = np.isfinite(nb) & np.isfinite(mid) & (nb > MOVING_RAD_S / fps)
+        ok = np.isfinite(nb) & np.isfinite(mid) & (nb > moving / fps)
         return np.where(ok, mid / np.where(ok, nb, 1.0), np.nan)
 
 
@@ -183,12 +192,12 @@ def _faults(r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return (r > 1.8) & (r < 2.2), r < 0.15
 
 
-def sample_jitter(state: np.ndarray, fps: float = 30.0) -> dict:
+def sample_jitter(state: np.ndarray, fps: float = 30.0, moving: float = MOVING_RAD_S) -> dict:
     """Recorder timing faults in the state stream, during motion: single steps ~2x both neighbours
     (a skipped sample stamped as one 1/30 s step) and near-zero steps between moving neighbours (a
     repeated sample). Fractions of moving frames."""
     fps = stored_number(fps)
-    r = _step_ratios(state, fps) if fps and fps > 0 else None
+    r = _step_ratios(state, fps, moving) if fps and fps > 0 else None
     if r is None:
         return {"skipped_frac": None, "repeated_frac": None}
     r = r[np.isfinite(r)]
@@ -215,8 +224,9 @@ def timebase_check(state: np.ndarray, action: np.ndarray, neighbour_lag: float |
                    fps: float = 30.0, *, context: dict | None = None) -> dict:
     """One episode's measurements and flag, at the recording's frame rate. neighbour_lag comes from the dataset scan
     (via context.json, written by `apply`); without it the episode is measured but not flagged."""
-    lag = follower_lag_frames(state, action, fps)
-    j = sample_jitter(state, fps)
+    moving = moving_speed(context)
+    lag = follower_lag_frames(state, action, fps, moving=moving)
+    j = sample_jitter(state, fps, moving)
     result = {"follower_lag_frames": lag, **j, "neighbour_lag_frames": stored_number(neighbour_lag),
             "sped_up_recording": is_sped_up(lag, j["skipped_frac"], j["repeated_frac"], neighbour_lag, fps),
             "rule": rule_text(fps)}
@@ -315,7 +325,8 @@ def measure_folder(eps: Path) -> int:
         z = np.load(d / "state.npz")
         if "action" not in z.files or z["state"].shape[1] != 14:
             continue
-        lag = follower_lag_frames(z["state"], z["action"], float(episode_fps(ctx, ep_dir=d)[0]))
+        lag = follower_lag_frames(z["state"], z["action"], float(episode_fps(ctx, ep_dir=d)[0]),
+                                  moving=moving_speed(ctx))
         # the generic LeRobot reader keeps the episode's index at the top of its context, a dataset's own adapter
         # (Galaxea, HABIT) in its source; either is the same number from the dataset's metadata
         src = ctx.get("source") or {}
